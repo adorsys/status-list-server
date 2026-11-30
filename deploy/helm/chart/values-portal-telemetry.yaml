@@ -1,0 +1,36 @@
+# Apply to the Collector release after the internal Prometheus OTLP receiver is ready.
+opentelemetry-collector:
+  enabled: true
+  networkPolicy:
+    enabled: true
+    allowIngressFrom:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: status-list-server
+            app.kubernetes.io/instance: statuslist
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: sandbox-portal
+        podSelector:
+          matchLabels:
+            status-list-portal-telemetry: "true"
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            operator.prometheus.io/name: kube-prometheus-stack-prometheus
+  config:
+    processors:
+      filter/portal:
+        metric_conditions:
+          - resource.attributes["service.name"] != "status-list-portal"
+    exporters:
+      otlphttp/prometheus:
+        metrics_endpoint: http://kube-prometheus-stack-prometheus.monitoring.svc.cluster.local:9090/api/v1/otlp/v1/metrics
+    service:
+      pipelines:
+        metrics/portal:
+          receivers: [otlp]
+          processors: [memory_limiter, filter/portal, batch]
+          exporters: [otlphttp/prometheus]

@@ -900,6 +900,7 @@ jobs:
         -f deploy/helm/chart/values-fscert.yaml
         -f deploy/helm/chart/values-datev-staging.yaml
         --set statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers
+        ${{ vars.PORTAL_TELEMETRY_ENABLED == 'true' && '-f deploy/helm/chart/values-portal-telemetry.yaml' || '' }}
       # The hostname values-datev-staging.yaml publishes; the published-surface check probes it.
       PUBLIC_HOST: statuslist.eudi-adorsys.com
     steps:
