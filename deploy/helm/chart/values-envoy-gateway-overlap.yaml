@@ -1,0 +1,25 @@
+# Apply after values-envoy-gateway.yaml while DNS still points to nginx.
+# Remove after the old nginx path has drained.
+statuslist:
+  gateway:
+    keepIngressDuringMigration: true
+  networkPolicy:
+    ingress: &edgeSources
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: envoy-gateway-system
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: envoy
+            app.kubernetes.io/component: proxy
+            gateway.envoyproxy.io/owning-gateway-name: statuslist
+            gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: ingress-nginx
+            app.kubernetes.io/component: controller
+            app.kubernetes.io/instance: ingress-nginx
+    managementIngress: *edgeSources

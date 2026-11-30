@@ -148,7 +148,38 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" 
 kubectl --namespace envoy-gateway-system create secret tls statuslist-tls \
   --cert "$WORK/tls.crt" --key "$WORK/tls.key"
 kubectl create namespace "$NAMESPACE"
+kubectl create namespace status-list-portal
 kubectl apply -f deploy/helm/envoy-gateway-platform.yaml
+kubectl apply -f - <<'YAML'
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal-route-check
+  namespace: status-list-portal
+spec:
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: portal-route-check
+  namespace: status-list-portal
+spec:
+  parentRefs:
+    - name: statuslist
+      namespace: envoy-gateway-system
+      sectionName: https
+  hostnames:
+    - portal.kind.test
+  rules:
+    - backendRefs:
+        - name: portal-route-check
+          port: 8080
+YAML
+until_equals True kubectl --namespace status-list-portal get httproute/portal-route-check \
+  -o 'jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}'
 
 if ! ls deploy/helm/chart/charts/*.tgz >/dev/null 2>&1; then
   helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null

@@ -14,6 +14,7 @@ on:
       - 'deploy/helm/**'
       - 'deploy/observability/**'
       - '.github/workflows/helm-checks.yml'
+      - '.github/workflows/deploy.yml'
       - '.github/workflows/render-helm-templates/**'
       - '.kube-linter.yaml'
       - '.trivyignore.yaml'
@@ -25,6 +26,8 @@ on:
       - 'scripts/validate-envoy-gateway-crds.sh'
       - 'scripts/validate-envoy-gateway-crds.py'
       - 'scripts/check-envoy-gateway-kind.sh'
+      - 'scripts/prepare-envoy-deploy-values.py'
+      - 'scripts/test_prepare_envoy_deploy_values.py'
       - 'scripts/testdata/envoy-gateway-kind.yaml'
 
 permissions:
@@ -64,6 +67,7 @@ jobs:
               - 'deploy/helm/**'
               - 'deploy/observability/**'
               - '.github/workflows/helm-checks.yml'
+              - '.github/workflows/deploy.yml'
               - '.github/workflows/render-helm-templates/**'
               - '.kube-linter.yaml'
               - '.trivyignore.yaml'
@@ -74,6 +78,8 @@ jobs:
               - 'scripts/validate-alertmanager-crd.sh'
               - 'scripts/validate-envoy-gateway-crds.sh'
               - 'scripts/validate-envoy-gateway-crds.py'
+              - 'scripts/prepare-envoy-deploy-values.py'
+              - 'scripts/test_prepare_envoy_deploy_values.py'
             gateway:
               - 'deploy/helm/**'
               - '.github/workflows/helm-checks.yml'
@@ -109,6 +115,9 @@ jobs:
 
       - name: Verify image reference resolution
         run: bash scripts/verify-image-reference.sh
+
+      - name: Check production edge values selection
+        run: python3 -m unittest scripts/test_prepare_envoy_deploy_values.py
 
       - name: Run Trivy config scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

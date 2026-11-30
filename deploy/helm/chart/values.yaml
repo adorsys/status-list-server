@@ -105,6 +105,8 @@ statuslist:
   # Routes instead of the Ingresses, reusing their hosts, paths and management switch.
   gateway:
     enabled: false
+    # Keep the existing Ingress while testing Gateway routes before DNS cutover.
+    keepIngressDuringMigration: false
     parentRefs: []
     # Per client address and Envoy replica.
     rateLimit:

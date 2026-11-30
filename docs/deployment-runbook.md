@@ -356,56 +356,96 @@ explains how the edge and server limits fit together.
   hostname the management route's regular expression is matched before the
   public `/` prefix.
 
-#### Rollout
+#### Rollout on datev-wallet-cluster
 
-1. Edit the Redis URL in `deploy/helm/envoy-gateway.yaml`, and the TLS Secret
-   and route namespace in `deploy/helm/envoy-gateway-platform.yaml`. Then install
-   Envoy Gateway and apply the platform resources:
+The current `statuslist-tls` Certificate in namespace `statuslist` is owned by
+its nginx Ingress. The Envoy Gateway reference uses a separate Certificate in
+`envoy-gateway-system`, issued by the existing `letsencrypt-prod` ClusterIssuer.
+The cluster's external-dns watches Services and Ingresses, not HTTPRoutes, and
+uses `upsert-only`. Update the Route 53 records explicitly during cutover.
+
+1. Complete [wallet-eks-env#86](https://github.com/ADORSYS-GIS/wallet-eks-env/issues/86)
+   through the cluster's Terraform project. Review its plan and apply the pinned
+   Envoy Gateway release, compatible CRDs, and namespace there. Do not also
+   install the same release manually with Helm: Terraform must remain its owner.
+   Confirm the controller is available before applying platform resources.
+   If #86 assigns the Certificate and Gateway resources to this repository,
+   apply them in this order; otherwise use their Terraform-managed equivalents:
 
    ```bash
-   helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.0 \
-     --namespace envoy-gateway-system --create-namespace -f deploy/helm/envoy-gateway.yaml
+   kubectl wait deployment/envoy-gateway -n envoy-gateway-system \
+     --for=condition=Available --timeout=5m
+   kubectl apply -f deploy/helm/envoy-gateway-certificate.yaml
+   kubectl wait certificate/statuslist-tls -n envoy-gateway-system \
+     --for=condition=Ready --timeout=10m
    kubectl apply -f deploy/helm/envoy-gateway-platform.yaml
    ```
 
-   Only global rules need Redis. Until it runs, the rate limit service cannot
-   start, and the local limits work regardless.
-2. Upgrade the release with `values-envoy-gateway.yaml` after your environment
-   overlays and before your site values, which set
-   `APP_RATE_LIMIT__TRUSTED_PROXIES`. The overlay sets
-   `APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for`, and the render
-   fails without it or the trusted proxies. Over `values-production.yaml`, the
-   overlay also undoes that file's `connect_info` stopgap, so the server keys
-   each client by address with the default permissive limit. Check that the
-   routes and policies are accepted and that no server pod warns about an
-   untrusted proxy:
+   Confirm the generated Envoy Service's NLB target mode and detected client
+   addresses. `externalTrafficPolicy: Local` preserves the client address with
+   instance targets. For IP targets, configure client-IP preservation or PROXY
+   protocol as described above. Only global rate-limit rules need a separate
+   Redis service.
+
+2. Record the Envoy proxy pod addresses, the nginx NLB DNS target, the Envoy NLB
+   DNS target, and the existing Route 53 record TTL. Check the EKS node subnet
+   CIDRs that cover the proxy pods and test NetworkPolicy enforcement. Set
+   the production environment variable `STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS`
+   to the verified comma-separated CIDRs. During overlap, it must cover both
+   nginx and Envoy proxy pods; after cutover, narrow it to Envoy alone.
+   `values-envoy-gateway.yaml` intentionally clears the chart setting, and the
+   deploy workflow generates a site values file containing this input last.
+
+3. Apply the Helm values in this order: AWS, production, filesystem certificate,
+   datev environment, Envoy Gateway, overlap, then the site values file. The
+   overlap overlay keeps both nginx Ingresses and Envoy routes and admits both
+   proxy pod sets on the public and management ports. Preserve the hosted
+   profile, admin and monitoring rules from the datev overlay. Check the
+   rendered Ingresses, HTTPRoutes, BackendTrafficPolicies, NetworkPolicy, and
+   deployment environment before upgrading `statuslist`. Set production
+   `STATUSLIST_GATEWAY_MODE=overlap` for this phase. The deploy job defaults to
+   `nginx` and uses the same generated values list for certificate preflight and
+   Helm upgrade. The mode accepts only `nginx`, `overlap`, and `envoy`; Gateway
+   modes fail before deployment when the CIDR input is missing or invalid.
+   Once the portal is published, set the production `PORTAL_HOSTNAME` variable
+   to its DNS name, initially `statuslist-portal.eudi-adorsys.com`. The same
+   final site values file then sets `APP_SERVER__LINKS__PORTAL` to its HTTPS
+   URL. Leave the variable unset until the portal is reachable.
+
+4. Wait for the Gateway listener and both server HTTPRoutes to be accepted and
+   their references to resolve. With DNS still pointing to nginx, test the
+   Envoy load balancer directly using each final hostname:
 
    ```bash
-   kubectl get httproute,backendtrafficpolicy -n <namespace>
-   kubectl logs -l app.kubernetes.io/name=status-list-server -n <namespace> --tail=-1 \
-     | grep 'ignoring X-Forwarded-For' || echo "no untrusted proxy"
+   curl --connect-to "statuslist.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
+     https://statuslist.eudi-adorsys.com/health/live
+   curl --connect-to "${PORTAL_HOSTNAME}:443:${ENVOY_LB_HOST}:443" \
+     "https://${PORTAL_HOSTNAME}/"
    ```
 
-3. Point DNS at the Envoy Service's address and issue the certificate the
-   Gateway listener references. external-dns reads HTTPRoute hostnames through
-   its `gateway-httproute` source; the Ingress annotations no longer apply.
-4. Send one request from each of two networks, then check that Envoy's access
-   log shows two different `downstream_remote_address` values. If both show the
-   same address, the load balancer is hiding clients; fix that first.
+   Set `ENVOY_LB_HOST` to the generated Envoy Service's external DNS name and
+   `PORTAL_HOSTNAME` to the deployed portal hostname. Verify certificate
+   coverage, public and management routing, and distinct detected addresses
+   from two external networks. Check server logs on every pod for unexpected
+   `ignoring X-Forwarded-For` warnings. Test that unrelated pods cannot connect
+   directly to the application ports.
 
-   ```bash
-   kubectl logs -n envoy-gateway-system -c envoy --tail=20 \
-     -l gateway.envoyproxy.io/owning-gateway-name=statuslist
-   ```
+5. Update the Route 53 records for both hostnames to the Envoy load balancer
+   and verify the targets from outside the cluster. Keep the nginx Ingresses
+   until the old DNS TTL has expired and traffic on that path has drained. Then
+   set `STATUSLIST_GATEWAY_MODE=envoy`, narrow the trusted CIDRs to Envoy pods,
+   and deploy again to remove the nginx Ingresses and nginx NetworkPolicy peers.
+   Confirm the portal and server still pass the two-network checks.
 
-5. For a cap across Envoy replicas, run Redis for the rate limit service, then
-   set `statuslist.gateway.rateLimit.global.enabled=true`. The rules start in
-   shadow mode, which counts without rejecting. Right after the upgrade, check
-   that both policies are still accepted: Envoy Gateway answers `500` on the
-   routes of a policy it cannot apply. Once the counts look right, set
+6. For a cap across Envoy replicas, deploy Redis for the rate-limit service and
+   set `statuslist.gateway.rateLimit.global.enabled=true`. The global rules
+   begin in shadow mode. Check both policies after the upgrade before setting
    `statuslist.gateway.rateLimit.global.shadowMode=false`.
-6. To roll back, set `statuslist.gateway.enabled=false`. The Ingresses render
-   again, and DNS has to move back with them.
+
+To roll back after DNS cutover, set `STATUSLIST_GATEWAY_MODE=overlap` with the
+tested combined CIDRs, verify nginx still serves the current application, and
+move the Route 53 records back to the recorded nginx NLB target. Check public
+reads and TLS from outside the cluster.
 
 #### Verify the cap across two Envoy replicas
 

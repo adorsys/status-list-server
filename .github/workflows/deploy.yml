@@ -991,6 +991,19 @@ jobs:
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
+      - name: Prepare edge routing values
+        env:
+          STATUSLIST_GATEWAY_MODE: ${{ vars.STATUSLIST_GATEWAY_MODE || 'nginx' }}
+          STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS: ${{ vars.STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS || '' }}
+          PORTAL_HOSTNAME: ${{ vars.PORTAL_HOSTNAME || '' }}
+        run: |
+          python3 scripts/prepare-envoy-deploy-values.py \
+            --mode "$STATUSLIST_GATEWAY_MODE" \
+            --trusted-proxies "$STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS" \
+            --portal-hostname "$PORTAL_HOSTNAME" \
+            --site-values "$RUNNER_TEMP/statuslist-gateway-site-values.yaml" \
+            --github-env "$GITHUB_ENV"
+
       - name: Prepare token-signing certificate before switching pods
         run: |
           set -euo pipefail

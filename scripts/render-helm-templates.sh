@@ -43,6 +43,91 @@ helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-hosted.yaml
   --output-dir "${RENDER_TEMP}/rendered/hosted-separate"
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
   --output-dir "${RENDER_TEMP}/rendered/envoy-gateway"
+helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
+  -f "$CHART_DIR"/values-envoy-gateway-overlap.yaml \
+  --output-dir "${RENDER_TEMP}/rendered/envoy-gateway-overlap"
+for mode in nginx overlap envoy; do
+  production_args=(
+    -f "$CHART_DIR"/values-aws.yaml
+    -f "$CHART_DIR"/values-production.yaml
+    -f "$CHART_DIR"/values-fscert.yaml
+    -f "$CHART_DIR"/values-datev-staging.yaml
+  )
+  if [[ "$mode" != nginx ]]; then
+    production_args+=(-f "$CHART_DIR"/values-envoy-gateway.yaml)
+    if [[ "$mode" == overlap ]]; then
+      production_args+=(-f "$CHART_DIR"/values-envoy-gateway-overlap.yaml)
+    fi
+    production_args+=(--set-string statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16)
+  fi
+  command helm template status-list-server "$CHART_DIR" --namespace statuslist \
+    "${production_args[@]}" \
+    --set-string statuslist.env.APP_MANAGEMENT_AUTH__AUDIENCES=https://helm-ci.invalid/api/v1 \
+    --set statuslist.issuerRegistry.volume.configMap.name=helm-ci-issuers \
+    --output-dir "${RENDER_TEMP}/rendered/production-${mode}"
+done
+python3 - "${RENDER_TEMP}/rendered" <<'PY'
+import sys
+from pathlib import Path
+
+import yaml
+
+root = Path(sys.argv[1])
+for mode, expected in {
+    "default": {"Ingress": 1, "HTTPRoute": 0, "BackendTrafficPolicy": 0},
+    "envoy-gateway": {"Ingress": 0, "HTTPRoute": 2, "BackendTrafficPolicy": 2},
+    "envoy-gateway-overlap": {"Ingress": 2, "HTTPRoute": 2, "BackendTrafficPolicy": 2},
+    "production-nginx": {"Ingress": 2, "HTTPRoute": 0, "BackendTrafficPolicy": 0},
+    "production-overlap": {"Ingress": 2, "HTTPRoute": 2, "BackendTrafficPolicy": 2},
+    "production-envoy": {"Ingress": 0, "HTTPRoute": 2, "BackendTrafficPolicy": 2},
+}.items():
+    counts = {kind: 0 for kind in expected}
+    policies = []
+    deployments = []
+    routes = []
+    for path in (root / mode).rglob("*.yaml"):
+        for document in yaml.safe_load_all(path.read_text()):
+            if isinstance(document, dict) and document.get("kind") in counts:
+                counts[document["kind"]] += 1
+            if isinstance(document, dict) and document.get("kind") == "NetworkPolicy":
+                policies.append(document)
+            if isinstance(document, dict) and document.get("kind") == "Deployment" and document["metadata"]["name"].endswith("status-list-server-deployment"):
+                deployments.append(document)
+            if isinstance(document, dict) and document.get("kind") == "HTTPRoute":
+                routes.append(document)
+    if counts != expected:
+        raise SystemExit(f"{mode}: expected {expected}, got {counts}")
+    if mode.startswith("envoy-gateway") or mode in ("production-overlap", "production-envoy"):
+        if len(policies) != 1:
+            raise SystemExit(f"{mode}: expected one NetworkPolicy, got {len(policies)}")
+        sources = [
+            len(rule.get("from", []))
+            for rule in policies[0]["spec"]["ingress"]
+            if rule["ports"][0]["port"] in (8000, 8001)
+        ]
+        expected_sources = [2, 2] if mode.endswith("overlap") else [1, 1]
+        if sources != expected_sources:
+            raise SystemExit(f"{mode}: expected edge sources {expected_sources}, got {sources}")
+    if mode.startswith("production-"):
+        if len(deployments) != 1 or len(policies) != 1:
+            raise SystemExit(f"{mode}: expected one server Deployment and NetworkPolicy")
+        env = {
+            item["name"]: item.get("value")
+            for item in deployments[0]["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        for name, value in {
+            "APP_SERVER__PROFILE": "hosted",
+            "APP_RATE_LIMIT__CLIENT_IP_SOURCE": "rightmost_x_forwarded_for",
+            "APP_RATE_LIMIT__TRUSTED_PROXIES": "10.0.3.0/24,10.0.4.0/24,10.0.5.0/24" if mode == "production-nginx" else "10.244.0.0/16",
+        }.items():
+            if env.get(name) != value:
+                raise SystemExit(f"{mode}: {name} expected {value}, got {env.get(name)}")
+        admin = [rule for rule in policies[0]["spec"]["ingress"] if rule["ports"][0]["port"] == 8002]
+        if len(admin) != 1 or len(admin[0].get("from", [])) != 2:
+            raise SystemExit(f"{mode}: admin port must admit portal and Prometheus only")
+        if any(backend["port"] == 8002 for route in routes for rule in route["spec"]["rules"] for backend in rule["backendRefs"]):
+            raise SystemExit(f"{mode}: admin port has a public route")
+PY
 # Global rules render only when enabled; the gateway CRD check needs them.
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
   --set statuslist.gateway.rateLimit.global.enabled=true \

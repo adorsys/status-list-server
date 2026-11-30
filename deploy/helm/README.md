@@ -354,6 +354,15 @@ helm install statuslist ./chart --namespace statuslist \
 `statuslist.gateway.enabled=true` renders Gateway API resources for
 [Envoy Gateway](https://gateway.envoyproxy.io/) instead of the Ingresses:
 
+During DNS migration, apply `chart/values-envoy-gateway-overlap.yaml` after
+`chart/values-envoy-gateway.yaml`. It keeps both Ingresses and Gateway routes
+and admits both controller sets through NetworkPolicy. The trusted-proxy range
+must cover the nginx and Envoy pod addresses while both paths serve traffic.
+Remove the overlap values file after DNS has moved and old traffic has drained.
+The production deploy workflow accepts `PORTAL_HOSTNAME` as an optional
+environment variable and sets the server's HTTPS portal link only when it is
+provided. Set it after the portal is published.
+
 * An HTTPRoute for the public listener and, when
   `statuslist.ingress.management.enabled` is true, one for the management
   listener. They use the Ingresses' hostnames and management path regex, attach
@@ -367,6 +376,7 @@ helm install statuslist ./chart --namespace statuslist \
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `statuslist.gateway.enabled` | `false` | Render the routes and policies instead of the Ingresses |
+| `statuslist.gateway.keepIngressDuringMigration` | `false` | Keep the Ingresses while Gateway mode is enabled |
 | `statuslist.gateway.parentRefs` | `[]` | The Gateway listener the routes attach to; required |
 | `statuslist.gateway.rateLimit.publicRequestsPerSecond` | `100` | Per client address and Envoy replica |
 | `statuslist.gateway.rateLimit.managementRequestsPerSecond` | `10` | Per client address and Envoy replica |
@@ -388,9 +398,10 @@ most 10 requests in any second, while its tier allows a burst of 100 and then on
 request a second. One `PATCH` can change up to 5000 statuses, so most issuers
 stay well below the limit; raise `managementRequestsPerSecond` if yours do not.
 
-To deploy it, follow the
-[deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway):
-it covers the topology this assumes, installing Envoy Gateway, the values the
+For the datev EKS cluster, the Envoy Gateway installation is tracked in
+[wallet-eks-env#86](https://github.com/ADORSYS-GIS/wallet-eks-env/issues/86).
+Follow the [deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway):
+it covers the topology this assumes, the values the
 render requires, applying [`chart/values-envoy-gateway.yaml`](chart/values-envoy-gateway.yaml),
 enabling the global rules, and verifying the cap across replicas and a Redis
 outage. [`scripts/check-envoy-gateway-kind.sh`](../../scripts/check-envoy-gateway-kind.sh)

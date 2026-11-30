@@ -38,15 +38,18 @@ spec:
       tls:
         mode: Terminate
         certificateRefs:
-          # A Secret in this namespace, covering both hostnames.
+          # The Certificate manifest creates this Secret in this namespace.
           - name: statuslist-tls
       allowedRoutes:
         namespaces:
           from: Selector
           selector:
-            matchLabels:
-              # The application chart's namespace.
-              kubernetes.io/metadata.name: statuslist
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - statuslist
+                  - status-list-portal
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
