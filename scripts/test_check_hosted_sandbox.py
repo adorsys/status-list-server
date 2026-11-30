@@ -13,7 +13,7 @@ spec.loader.exec_module(scan)
 
 
 class SandboxScanTests(unittest.TestCase):
-    def run_scan(self, override=None, separate=False):
+    def run_scan(self, override=None, separate=False, portal_url=None):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 self.respond()
@@ -49,6 +49,8 @@ class SandboxScanTests(unittest.TestCase):
         args = [f'http://127.0.0.1:{servers[0].server_port}']
         if separate:
             args += ['--management-hostname', f'http://127.0.0.1:{servers[-1].server_port}']
+        if portal_url:
+            args += ["--portal-url", portal_url]
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 return scan.main(args)
@@ -80,6 +82,16 @@ class SandboxScanTests(unittest.TestCase):
             lambda r, s, b: (302, b) if r.path == '/metrics' else (s, b)), 1)
         self.assertEqual(self.run_scan(
             lambda r, s, b: (s, b'<html>login</html>') if s == 401 else (s, b)), 1)
+
+    def test_expected_portal_link(self):
+        url = "https://portal.example.org"
+        for body, expected in ((b'{"links":{"portal":"https://portal.example.org"}}', 0),
+                               (b'{"links":{}}', 1),
+                               (b'{"links":{"portal":"https://other.example.org"}}', 1)):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_scan(
+                    lambda r, s, b: (200, body) if r.path == "/" else (s, b),
+                    portal_url=url), expected)
 
     def test_connection_failure(self):
         with contextlib.redirect_stdout(io.StringIO()):

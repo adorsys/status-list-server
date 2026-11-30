@@ -11,6 +11,7 @@ statuslist:
   env:
     # Also trusts issuers the developer portal registers through the admin API.
     APP_SERVER__PROFILE: "hosted"
+    APP_SERVER__LINKS__PORTAL: "https://statuslist-portal.eudi-adorsys.com"
     APP_CACHE__BACKEND: memory
     # List-quota transition mode for the first rollout; drop after recount and enable.
     APP_LIMITS__LIST_QUOTA_TRANSITION: "true"
@@ -18,6 +19,7 @@ statuslist:
     # makes admin calls. The period refills one request per second, so the burst
     # absorbs the peaks above it.
     APP_RATE_LIMIT__ADMIN_BURST_SIZE: "300"
+    APP_RATE_LIMIT__ADMIN_PERIOD_SECS: "1"
     # The shared nginx controller replaces X-Forwarded-For with the client
     # address the NLB preserves, so the rightmost untrusted entry is the client.
     # That holds while its use-forwarded-headers and enable-real-ip stay off:
@@ -26,9 +28,6 @@ statuslist:
     # The private node subnets the VPC CNI assigns pod addresses from, the
     # controller pods' included. Trusting them is only safe while the policy
     # below admits the controller alone to the public and management ports.
-    # The portal pods sit in these subnets too, so a portal pod can set
-    # X-Forwarded-For on the admin port and choose the address its admin rate
-    # limits key on.
     APP_RATE_LIMIT__TRUSTED_PROXIES: "10.0.3.0/24,10.0.4.0/24,10.0.5.0/24"
     # Restores the defaults that values-production.yaml lifts for connect_info.
     APP_RATE_LIMIT__PERMISSIVE_BURST_SIZE: "1000"

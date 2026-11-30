@@ -150,6 +150,10 @@ signing identity no production relying party trusts; see the
 Add these to the release's last site overlay, as
 `deploy/helm/chart/values-datev-staging.yaml` does for the `statuslist` release:
 
+- `APP_SERVER__LINKS__PORTAL` set to the portal HTTPS origin, as agreed with
+  the portal operators. The DATEV overlay uses the proposed
+  `https://statuslist-portal.eudi-adorsys.com`. The public service document
+  advertises that link.
 - `APP_SERVER__PROFILE: hosted`. The server refuses to start on the memory
   database backend, and on PostgreSQL or MySQL with
   `APP_DATABASE__POOL__MAX_CONNECTIONS` below 2.
@@ -181,12 +185,17 @@ Add these to the release's last site overlay, as
   follows the chart default for the bundled PostgreSQL; set `databaseEgress`
   for an external database.
 - `APP_RATE_LIMIT__ADMIN_BURST_SIZE` sized for the portal. The admin budget is
-  per client address and per replica, and each portal pod is one client. The
-  period is whole seconds, so a pod can sustain at most one admin request per
-  second and replica; the burst absorbs page views and registrations above that.
+  per TCP peer and per server replica. The DATEV overlay allows a burst of 300
+  and refills one request per second. Measure admin calls per issuer page,
+  registration, and reminder run. Compare peak and sustained traffic per portal
+  pod to that budget and verify that retries honor `Retry-After`. The TCP
+  peer remains the rate-limit key even within the configured proxy ranges.
 - A CNI that enforces NetworkPolicy. On EKS, the VPC CNI enforces it only with
   network policy turned on in the add-on; otherwise the policy is accepted and
-  ignored.
+  ignored. The DATEV workflow verifies that the live `aws-node` policy agent
+  is enabled and that the DaemonSet has finished rolling out. Grant the deploy
+  role read access to that DaemonSet in `kube-system`. Platform operators should
+  audit installed policies before enabling enforcement cluster-wide.
 
 Before the upgrade that switches the profile, add the portal backend under
 `admins` in the release's existing registry, with its public key and the
@@ -196,7 +205,18 @@ reload as the
 [deployment runbook](deployment-runbook.md#rotate-or-revoke-issuer-keys)
 describes. The admin audience must be configured before the registry lists
 admins. Admins are accepted in the private profile too, so this step can come
-first.
+first. The deploy workflow requires an enabled admin entry with keys and
+both scopes. Operators must also verify that the portal signs with the
+corresponding key. Before the cutover, reconcile the active registry against
+the approved issuer inventory and the legacy database export. A carried key
+awaiting registry adoption cannot authenticate. Record an empty inventory
+explicitly and use a registry-backed upgrade fixture to exercise continuity.
+
+Keep portal registration and reminders paused during the first upgrade if the
+database still uses list-quota transition mode. Run the recount and enable
+steps in the [deployment runbook](deployment-runbook.md#existing-eks-release-with-file-backed-signing)
+and verify enforcement before admitting portal traffic. Resolve miscounted or
+over-quota issuers before opening registration.
 
 Registry issuers keep authenticating after the switch: the server resolves
 registry keys first and rejects any portal registration that collides with
@@ -219,10 +239,14 @@ After the switch, verify:
   kubectl -n status-list-portal debug -i "$PORTAL_POD" --image=busybox:1.37 -- \
     wget -qO- -T 5 "$ADMIN"
   kubectl -n default run admin-probe --rm -i --restart=Never \
-    --image=busybox:1.37 -- wget -qO- -T 5 "$ADMIN"
+    --image=busybox:1.37 -- sh -ec 'nslookup "$1"; wget -S -O- -T 5 "$2"' \
+    -- statuslist-status-list-server-internal-service.statuslist "$ADMIN"
   ```
 
-  The first prints the readiness answer; the second must time out.
+  The first prints the readiness answer. The second must resolve the Service
+  and then fail to connect. Verify the reminders component as well when it ships.
+  From the portal, make an authenticated admin request to confirm the signing
+  key, audience, and scopes.
 - A registry issuer publishes with an authenticated write, and Prometheus still
   scrapes the release.
 
@@ -241,7 +265,9 @@ The overlay allows admin connections only from these peers:
   `serviceMonitor.enabled` is true.
 
 Override both selectors when the portal or Prometheus run elsewhere or under
-other labels. Keep any portal workload that does not call the admin API out of
+other labels. Dedicated releases that still run `sandbox-portal` with
+`app.kubernetes.io/name: sandbox-portal-backend` must keep their existing
+`adminIngress` selector as a site override. Keep any portal workload that does not call the admin API out of
 the selector. Public and management ports admit only the
 selected `hosted-sandbox-ingress` controller pods in `ingress-nginx-hosted`.
 NetworkPolicy permissions are additive: audit
@@ -301,8 +327,16 @@ After the first deployment, run the Python 3 check against every published
 origin using HTTPS. The release-tag deployment runs it against
 `statuslist.eudi-adorsys.com` after every upgrade. It waits for `/health/live`
 to answer through the edge, then runs the check once, because each run spends
-the runner's management auth-failure budget. A failure fails the job; it does
-not roll the release back.
+the runner's management auth-failure budget. The workflow also checks that
+`GET /` advertises the configured portal URL. If the check fails, the release
+operator keeps portal traffic paused and checks the reported route. For an
+exposed admin, readiness, or metrics route, contain it at the edge immediately.
+For a failed public or management route, restore routing and repeat the check.
+Before rolling back Helm, use the
+[migration rollback guidance](deployment-runbook.md#rolling-back-across-migrations)
+to verify that the previous release can start against the migrated database.
+Returning to the private profile interrupts portal issuers' authenticated
+writes while their published lists remain available.
 
 ```bash
 python3 scripts/check-hosted-sandbox.py sandbox.example.org

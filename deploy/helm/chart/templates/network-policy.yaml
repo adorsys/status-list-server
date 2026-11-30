@@ -32,6 +32,11 @@ egressInternal shares the database port; 443 and 53 are open to 0.0.0.0/0. */}}
 {{- if not (or (kindIs "map" $peer.podSelector) (kindIs "map" $peer.namespaceSelector) (kindIs "map" $peer.ipBlock)) }}
 {{- fail (printf "hosted NetworkPolicy requires every statuslist.networkPolicy.%s peer to name a podSelector, namespaceSelector or ipBlock: a peer without one admits every source" $list) }}
 {{- end }}
+{{- $namespace := $peer.namespaceSelector | default dict }}
+{{- $pod := $peer.podSelector | default dict }}
+{{- if and (kindIs "map" $peer.namespaceSelector) (empty $namespace.matchLabels) (empty $namespace.matchExpressions) (empty $pod.matchLabels) (empty $pod.matchExpressions) }}
+{{- fail (printf "hosted NetworkPolicy does not allow an unrestricted namespaceSelector in statuslist.networkPolicy.%s" $list) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -29,7 +29,7 @@ def origin(value):
     return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
 
 
-def probe(opener, base, method, path, expected, error=None):
+def probe(opener, base, method, path, expected, error=None, portal_url=None):
     body = b"{}" if method in ("POST", "PUT", "PATCH") else None
     request = urllib.request.Request(
         base + path, data=body, method=method,
@@ -49,6 +49,11 @@ def probe(opener, base, method, path, expected, error=None):
                 passed = json.loads(response.read(16384)).get("error") == error
             except (ValueError, AttributeError):
                 passed = False
+        if passed and portal_url is not None:
+            try:
+                passed = json.loads(response.read(16384))["links"]["portal"] == portal_url
+            except (ValueError, KeyError, TypeError):
+                passed = False
         print(f"{'PASS' if passed else 'FAIL'} {method} {base}{path}: HTTP {response.code}")
         return passed
 
@@ -57,12 +62,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hostname", type=origin)
     parser.add_argument("--management-hostname", type=origin)
+    parser.add_argument("--portal-url", type=origin)
     args = parser.parse_args(argv)
     public = args.hostname
     management = args.management_hostname or public
     opener = urllib.request.build_opener(NoRedirects())
     checks = []
     checks.append(probe(opener, public, "GET", "/health/live", 200))
+    if args.portal_url is not None:
+        checks.append(probe(opener, public, "GET", "/", 200, portal_url=args.portal_url))
     for base in dict.fromkeys((public, management)):
         for path in ("/metrics", "/health/ready", "/admin/v1/issuers",
                      "/admin/v1/issuers/00000000-0000-4000-8000-000000000000"):

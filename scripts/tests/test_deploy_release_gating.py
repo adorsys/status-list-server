@@ -11,6 +11,7 @@ Run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import shutil
@@ -372,8 +373,54 @@ class DeployReleaseGatingTest(unittest.TestCase):
         step = self.jobs["deploy"]["steps"][check]
         self.assertNotIn("if", step)
         self.assertEqual(self.jobs["deploy"]["env"]["PUBLIC_HOST"], "statuslist.eudi-adorsys.com")
-        self.assertIn('python3 scripts/check-hosted-sandbox.py "$PUBLIC_HOST"', step["run"])
+        self.assertIn('python3 scripts/check-hosted-sandbox.py "$PUBLIC_HOST" --portal-url "$portal_url"', step["run"])
+        self.assertIn('[ "$status" = 200 ]', step["run"])
+        preflight = names.index("Verify hosted deployment prerequisites")
+        self.assertLess(preflight, names.index("Deploy chart"))
+        preflight_script = self.jobs["deploy"]["steps"][preflight]["run"]
+        self.assertIn("--enable-network-policy=true", preflight_script)
+        self.assertIn('["issuers:read", "issuers:write"]', preflight_script)
         self.assertIn("exit 1", step["run"])
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("yq"), "requires jq and yq")
+    def test_hosted_preflight_requires_an_enforcing_agent_and_a_scoped_admin(self) -> None:
+        steps = {step["name"]: step for step in self.jobs["deploy"]["steps"]}
+        script = steps["Verify hosted deployment prerequisites"]["run"]
+        agent = {
+            "metadata": {"generation": 1},
+            "spec": {"template": {"spec": {"containers": [
+                {"name": "aws-eks-nodeagent", "args": ["--enable-network-policy=true"]}
+            ]}}},
+            "status": {"observedGeneration": 1, "numberReady": 1,
+                       "updatedNumberScheduled": 1, "desiredNumberScheduled": 1},
+        }
+        ready_agent = json.dumps(agent)
+        registry = "admins: [{keys: [{kid: portal}], scopes: ['issuers:read', 'issuers:write']}]"
+        for daemonset, configmap, expected in [
+            (ready_agent, registry, 0),
+            (ready_agent.replace("--enable-network-policy=true", "--enable-network-policy=false"), registry, 1),
+            (ready_agent.replace('"observedGeneration": 1', '"observedGeneration": 0'), registry, 1),
+            (ready_agent, "admins: []", 1),
+            (ready_agent, registry.replace(", 'issuers:write'", ""), 1),
+        ]:
+            with self.subTest(expected=expected, daemonset=daemonset, configmap=configmap):
+                command = """
+export HELM_NAMESPACE=statuslist
+daemonset=$1
+registry=$2
+kubectl() {
+  case "$4" in
+    daemonset) printf '%s' "$daemonset" ;;
+    configmap) printf '%s' "$registry" ;;
+    *) return 1 ;;
+  esac
+}
+""" + script
+                result = subprocess.run(
+                    ["bash", "-c", command, "test-hosted-preflight", daemonset, configmap],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_source_values_come_only_from_image_source(self) -> None:
         for name in ("scan-image", "promote-tags", "deploy"):

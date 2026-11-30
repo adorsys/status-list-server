@@ -1138,8 +1138,10 @@ The chart still renders that version; Datev's own ExternalSecret uses `v1`.
 Plan a separate chart migration to `v1` after checking both clusters.
 
 Before triggering a tagged release, provide the `status-list-server-issuers`
-ConfigMap in `statuslist`; the workflow checks for it before running Helm. The
-deploy role's EKS access entry and `statuslist-deployer` RoleBinding must also
+ConfigMap in `statuslist`. The workflow checks for an enabled admin principal
+with keys and both issuer scopes, and for the EKS network-policy agent to be
+enabled and ready. The deploy role needs read access to the `aws-node`
+DaemonSet in `kube-system`. The deploy role's EKS access entry and `statuslist-deployer` RoleBinding must also
 cover `statuslist` (see ADORSYS-GIS/wallet-eks-env#68; they currently point at
 `statuslist-production`), or the check fails with an RBAC error. Set the
 repository-level GitHub Actions variable

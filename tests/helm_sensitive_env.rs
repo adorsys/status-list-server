@@ -1641,6 +1641,11 @@ fn hosted_edge_requires_forwarded_keying_and_edge_only_policy_peers() {
         ),
         (
             "--set-json",
+            r#"statuslist.networkPolicy.ingress=[{"namespaceSelector":{}}]"#,
+            "does not allow an unrestricted namespaceSelector",
+        ),
+        (
+            "--set-json",
             r#"statuslist.networkPolicy.managementIngress=[{"ports":[]}]"#,
             "every statuslist.networkPolicy.managementIngress peer to name a podSelector",
         ),
@@ -2165,22 +2170,20 @@ fn envoy_gateway_overlay_over_production_loads_as_application_config() {
     assert_eq!(config.rate_limit.trusted_proxies, ["10.244.0.0/16"]);
 }
 
-/// The `HELM_VALUES_ARGS` deploy.yml upgrades the `statuslist` release with,
-/// read from the workflow so the two cannot drift.
-fn release_values_args() -> Vec<String> {
+fn release_environment() -> serde_json::Value {
     let workflow = fs::read_to_string(".github/workflows/deploy.yml")
         .expect("failed to read the deploy workflow");
-    let mut lines = workflow
-        .lines()
-        .skip_while(|line| line.trim() != "HELM_VALUES_ARGS: |")
-        .skip(1);
-    let first = lines.next().expect("deploy.yml has no HELM_VALUES_ARGS");
-    let indent = first.len() - first.trim_start().len();
-    let args = std::iter::once(first)
-        .chain(lines.take_while(|line| {
-            line.len() - line.trim_start().len() == indent && !line.trim().is_empty()
-        }))
-        .flat_map(str::split_whitespace)
+    let workflow: serde_json::Value =
+        serde_saphyr::from_str(&workflow).expect("deploy workflow must be valid YAML");
+    workflow["jobs"]["deploy"]["env"].clone()
+}
+
+fn release_values_args() -> Vec<String> {
+    let environment = release_environment();
+    let args = environment["HELM_VALUES_ARGS"]
+        .as_str()
+        .expect("deploy environment must define HELM_VALUES_ARGS")
+        .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert!(
@@ -2191,15 +2194,11 @@ fn release_values_args() -> Vec<String> {
     args
 }
 
-/// The hostname deploy.yml runs the published-surface check against.
 fn release_public_host() -> String {
-    let workflow = fs::read_to_string(".github/workflows/deploy.yml")
-        .expect("failed to read the deploy workflow");
-    workflow
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("PUBLIC_HOST:"))
-        .map(|host| host.trim().to_owned())
-        .expect("deploy.yml has no PUBLIC_HOST")
+    release_environment()["PUBLIC_HOST"]
+        .as_str()
+        .expect("deploy environment must define PUBLIC_HOST")
+        .to_owned()
 }
 
 /// Renders the release exactly as deploy.yml does, without the audiences and
@@ -2244,6 +2243,10 @@ fn release_overlays_load_as_a_hosted_application_config() {
     let config = Config::load_from_overrides(&overrides).expect("release config must load");
     assert_eq!(config.server.profile, ServerProfile::Hosted);
     assert_eq!(config.server.domain, release_public_host());
+    assert_eq!(
+        config.server.links.portal.as_deref(),
+        Some("https://statuslist-portal.eudi-adorsys.com")
+    );
     assert_ne!(
         config.management_auth.audiences,
         config.admin_auth.audiences
