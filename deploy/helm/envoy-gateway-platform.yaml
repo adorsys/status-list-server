@@ -62,8 +62,5 @@ spec:
       kind: Gateway
       name: statuslist
   clientIPDetection:
-    xForwardedFor:
-      # Add one per CDN or L7 load balancer in front of Envoy.
-      numTrustedHops: 0
-      # The server relies on Envoy appending the observed connection peer.
-      disableXForwardedForAppend: false
+    # The reference NLB preserves the TCP source address; incoming XFF is untrusted.
+    directSourceIP: {}

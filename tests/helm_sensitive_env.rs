@@ -2461,12 +2461,8 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         }])
     );
     assert_eq!(
-        client["spec"]["clientIPDetection"]["xForwardedFor"]["numTrustedHops"],
-        0
-    );
-    assert_eq!(
-        client["spec"]["clientIPDetection"]["xForwardedFor"]["disableXForwardedForAppend"],
-        false
+        client["spec"]["clientIPDetection"],
+        serde_json::json!({ "directSourceIP": {} })
     );
 
     for peers in ["ingress", "managementIngress"] {

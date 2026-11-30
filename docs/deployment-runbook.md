@@ -309,10 +309,10 @@ explains how the edge and server limits fit together.
 
 - **Envoy must see each client's own address.** The edge limits key on the peer
   of each connection Envoy accepts, and Envoy appends that address to
-  `X-Forwarded-For` for the server. The reference ClientTrafficPolicy pins
-  `numTrustedHops: 0` and `disableXForwardedForAppend: false`: it uses no
-  client-supplied forwarding hops for edge identity and keeps the observed peer
-  in the forwarded chain. The kind check sends five distinct forged forwarding
+  `X-Forwarded-For` for the server. The reference ClientTrafficPolicy uses
+  `directSourceIP: {}` so the edge keys on the TCP peer, regardless of incoming
+  forwarding headers. Envoy still appends the observed peer to the forwarded
+  chain. The kind check sends five distinct forged forwarding
   addresses and verifies they still share one edge rate-limit bucket. The
   datev rollout requires an NLB with instance targets and
   `externalTrafficPolicy: Local`; wallet-eks-env#86 must verify both on the
@@ -333,11 +333,12 @@ explains how the edge and server limits fit together.
   - IPv6 clients that reach IPv4 targets always arrive with the NLB's address.
     Use proxy protocol v2, or keep the load balancer IPv4-only.
   - An L7 load balancer or CDN in front, such as an ALB or CloudFront, becomes
-    Envoy's peer and passes the client address in `X-Forwarded-For`. For each
-    one, raise `numTrustedHops` in the ClientTrafficPolicy by one and add its
-    addresses to `APP_RATE_LIMIT__TRUSTED_PROXIES`; otherwise the server keys
-    every client on it. Clients must not reach Envoy around it, or they choose
-    their own edge key.
+    Envoy's peer and passes the client address in `X-Forwarded-For`. This
+    reference topology then gives its clients one shared edge bucket. To use
+    forwarded addresses for separate buckets, configure trusted hops or CIDRs
+    in the ClientTrafficPolicy and restrict direct access to Envoy to those
+    proxies. Review the server's trusted-proxy ranges and repeat the forged
+    forwarding-header check for that topology.
 - **Only Envoy may reach the public and management ports.** Set
   `APP_RATE_LIMIT__TRUSTED_PROXIES` to the Envoy pods' addresses, in practice the
   pod CIDR. Trusting the whole CIDR is safe only because the overlay's
@@ -377,6 +378,8 @@ uses `upsert-only`. Update the Route 53 records explicitly during cutover.
    Envoy Gateway release, compatible CRDs, and namespace there. Do not also
    install the same release manually with Helm: Terraform must remain its owner.
    Confirm the controller is available before applying platform resources.
+   Inspect the pinned chart before applying the Terraform plan with
+   `helm show chart oci://docker.io/envoyproxy/gateway-helm --version v1.10.0`.
    If #86 assigns the Certificate and Gateway resources to this repository,
    apply them in this order; otherwise use their Terraform-managed equivalents:
 
