@@ -212,7 +212,7 @@ startup fails unless `admission_burst_size` is at least
 `tiers.standard.write_burst_size`, so it never refuses a single standard
 issuer before that issuer's own budget does.
 
-The client address comes from `rate_limit.client_ip_source`
+The public and management client address comes from `rate_limit.client_ip_source`
 (`APP_RATE_LIMIT__CLIENT_IP_SOURCE`), which production must set.
 `connect_info` keys on the TCP peer. `rightmost_x_forwarded_for` reads
 `X-Forwarded-For` only when the peer is listed in `rate_limit.trusted_proxies`
@@ -237,7 +237,9 @@ every client shares the ingress address, and so every budget. The first
 `X-Forwarded-For` received from an untrusted peer is logged as a warning.
 Clients behind one NAT address still share their buckets. Idle buckets are
 dropped every 60 seconds, and the `rate_limiter_keys` gauge reports how many
-each limiter still holds, labelled by `limiter`.
+each limiter still holds, labelled by `limiter`. The admin listener always
+uses the TCP peer address for its bucket, even if the peer is in a trusted
+proxy range.
 
 The order on management routes is: writes gate (admission, then `auth`,
 then failure accounting), issuer limit, handler. When any bucket is
