@@ -1103,29 +1103,38 @@ This identity may be shared across the cluster. Restrict who can edit this
 namespace's SecretStore and ExternalSecret until a dedicated ESO service account
 and AWS role limited to the statuslist entries are in place (tracked in #773).
 
-The `fscert` image reads a dedicated token-signing certificate and private key
-from `statuslist-token-signing`. The chart creates a cert-manager `Certificate`
-for the exact host `statuslist.eudi-adorsys.com`, issued by the
-`letsencrypt-prod` ClusterIssuer, with an ECDSA P-256 key that rotates on
-renewal, starting 30 days before expiry. Integrators that pin the public key
-must update their pin when cert-manager rotates the key. Verify that cert-manager
-and this ClusterIssuer are available before
-upgrading. cert-manager writes `tls.crt` and `tls.key` to the Secret; the pod
-mounts them as `statuslist.crt` and `statuslist.key`. Do not reuse the
-`statuslist-tls` ingress Secret for token signing. Verify
-`kubectl get certificate statuslist-token-signing -n statuslist` reports Ready
-and check the certificate-expiry alerts after deployment.
+The `fscert` image reads `tls.crt` and `tls.key` from
+`statuslist-token-signing`. The leaf must have the status-signing EKU
+(`1.3.6.1.5.5.7.3.45`). The current EKS overlay still references the
+Let's Encrypt issuer, so this release is blocked until the signing PKI is
+staged. Ingress continues to use its own `statuslist-tls` Secret.
 
-The public ACME certificate has the `serverAuth` extended key usage, as the
-current AWS signer does. Confirm integrator profiles accept that usage; a
-document-signing certificate requires a different issuer.
+Coordinate the cutover through PRs in `ADORSYS-GIS/wallet-eks-env` and this
+repository. Stage the Step CA and issuer through Terraform, with a
+release-owner-provided issuing intermediate and separately managed private
+material. Configure a signing provisioner that issues P-256 leaves with
+`digitalSignature` and the status-signing EKU. Set
+`tokenSigningCertificate.duration` to a 30–90 day lifetime and
+`tokenSigningCertificate.renewBefore` to a shorter renewal lead. For example,
+a 60-day leaf with a 30-day renewal lead uses `1440h` and `720h`.
+Set the `slo.certExpiry*` thresholds to page within the remaining recovery
+window and alert separately on intermediate expiry. Coordinate the Certificate's issuer reference with the Helm overlay
+so a tagged release cannot revert it. Preserve the old signer for rollback
+until consumers have verified the new chain.
+
+Publish the approved root PEM at `docs/trust/adorsys-status-list-root.pem`
+and publish its fingerprint and stable URL before asking consumers to install it. Verify the staged Secret contains the leaf and intermediate
+in order, and verify both JWT and CWT using only the approved root. The
+tagged deployment checks the staged Certificate, leaf signing purpose,
+and chain against the approved root before replacing pods. Its deploy role needs read access to the Certificate and
+signing Secret. Provision any missing RBAC through the Terraform PR.
 
 Once the file-backed release is stable and rollback to the AWS signer is no
 longer planned, deactivate the IAM key in `statuslist-aws-credentials`, remove
 the old app-managed ACME material, and delete the unused `REDIS_PASSWORD` from
 Secrets Manager. Keep all three until that decision. A Helm uninstall or
 rollback does not remove the `statuslist-token-signing` Secret; delete it and
-its private key manually only when no deployment still uses it.
+its private key through the infrastructure change process once no deployment uses it.
 
 Before deploying this chart to either EKS or Datev, verify that the installed
 ESO CRDs serve `external-secrets.io/v1beta1` for ExternalSecret and SecretStore.

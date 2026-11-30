@@ -36,6 +36,18 @@ kubectl describe certificate statuslist-token-signing -n statuslist
 kubectl get certificaterequests -n statuslist
 ```
 
+If the Certificate is Ready but the gauge does not rise, the app rejected the
+renewed file. Look for `event="rotation_failed"` in the app logs. A message
+naming `lacks extended key usage` means the issuer produced a leaf without the
+configured `APP_SERVER__CERT__EKU` (by default id-kp-oauthStatusSigning,
+`1.3.6.1.5.5.7.3.45`). The app keeps signing with the previous certificate until
+it expires. Check the leaf that the Secret holds:
+
+```bash
+kubectl get secret statuslist-token-signing -n statuslist \
+  -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -ext extendedKeyUsage
+```
+
 1. **ACME / DNS challenge failure** — the DNS-01 or HTTP-01 challenge handler
    (Route53, Cloudflare, GCloud, Azure, acme-dns, Pebble) could not satisfy the
    CA. Bad DNS credentials, rate limits, or provider outage.

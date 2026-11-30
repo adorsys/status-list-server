@@ -144,6 +144,21 @@ fi
 if ! grep -q 'secretName: statuslist-token-signing' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must mount the dedicated signing Secret"; exit 1
 fi
+STEP_CERTIFICATE=$(helm template status-list-server "$CHART_DIR" \
+  --show-only templates/token-signing-certificate.yaml \
+  --set tokenSigningCertificate.enabled=true \
+  --set tokenSigningCertificate.dnsName=statuslist.helm-ci.invalid \
+  --set tokenSigningCertificate.issuerName=status-signing \
+  --set tokenSigningCertificate.issuerKind=StepIssuer \
+  --set tokenSigningCertificate.issuerGroup=certmanager.step.sm \
+  --set-string tokenSigningCertificate.duration=1440h \
+  --set-string tokenSigningCertificate.renewBefore=720h)
+for field in 'duration: "1440h"' 'renewBefore: "720h"' 'kind: "StepIssuer"' \
+  'group: "certmanager.step.sm"' 'rotationPolicy: Always'; do
+  if ! grep -Fq "$field" <<< "$STEP_CERTIFICATE"; then
+    echo "ERROR: Step signing Certificate must render $field"; exit 1
+  fi
+done
 if [ ! -f "$DATEV_SECRET_STORE" ]; then
   echo "ERROR: Datev staging must render a namespaced SecretStore"; exit 1
 fi

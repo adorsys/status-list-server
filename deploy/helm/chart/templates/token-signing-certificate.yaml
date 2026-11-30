@@ -14,6 +14,9 @@ metadata:
     {{- include "status-list-server-chart.labels" . | nindent 4 }}
 spec:
   secretName: statuslist-token-signing
+  {{- with .Values.tokenSigningCertificate.duration }}
+  duration: {{ . | quote }}
+  {{- end }}
   renewBefore: {{ .Values.tokenSigningCertificate.renewBefore | quote }}
   dnsNames:
     - {{ .Values.tokenSigningCertificate.dnsName | quote }}

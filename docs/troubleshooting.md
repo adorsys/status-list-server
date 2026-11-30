@@ -437,6 +437,38 @@ writing it to the store/mount.
 
 ---
 
+### Signing certificate lacks the status-signing extended key usage
+
+**When you see this:** At startup, or in a `rotation_failed` log after a file change, when the
+`-fscert` image loads its certificate. Strings include:
+
+- `signing certificate lacks extended key usage 1.3.6.1.5.5.7.3.45`
+- `server.cert.eku '...' is not a valid object identifier`
+
+**Root cause:** Builds without the `acme` feature require the leaf certificate (the first PEM
+block) to list the OID from `APP_SERVER__CERT__EKU`, by default id-kp-oauthStatusSigning
+(`1.3.6.1.5.5.7.3.45`). `anyExtendedKeyUsage` does not count. A certificate from Let's Encrypt
+or from a CA profile without this purpose is rejected. An `.env` file copied from an older
+template can still set `APP_SERVER__CERT__EKU=1,3,6,1,5,5,7,3,30`, which is
+id-kp-bgpsec-router and not a status-signing purpose. A failed reload keeps the previous
+certificate until it expires.
+
+**Diagnostics:**
+
+```bash
+openssl x509 -in tls.crt -noout -ext extendedKeyUsage
+```
+
+**Fix:** Issue the signing certificate from a CA profile that adds `1.3.6.1.5.5.7.3.45` to the
+extended key usage, and remove any stale `APP_SERVER__CERT__EKU` override. For a local
+self-signed certificate, add `-addext "extendedKeyUsage=1.3.6.1.5.5.7.3.45"` to
+`openssl req -x509`, or use `demo/generate-dev-cert.py`.
+
+**Prevention:** Check the extended key usage of a new certificate before writing it to the
+mount or store.
+
+---
+
 ### Vault token renewal / re-authentication failures
 
 **When you see this:** Runtime only (Vault is used as the crypto-material backend). The client
@@ -1087,6 +1119,7 @@ For quick grep, the application emits these verbatim:
 - `... material must be PEM text`
 - `failed to read certificate|signing key PEM file '...'`
 - `store certificate key '...' was not found` / `store signing key '...' was not found`
+- `signing certificate lacks extended key usage ...` / `server.cert.eku '...' is not a valid object identifier`
 - `readiness check failed` (WARN)
 - `list_quota_exceeded` / `issuer already has N status lists; the configured maximum is M`
 - `limits.max_lists_per_issuer must be greater than 0`

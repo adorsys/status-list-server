@@ -27,6 +27,16 @@ chain merely because it was embedded in a token. Bind acceptance to the expected
 status provider and URL, validate token time claims, and keep sandbox trust
 configuration separate from production.
 
+The signing leaf certificate carries the extended key usage
+id-kp-oauthStatusSigning (`1.3.6.1.5.5.7.3.45`), which delegates Status List
+Token signing to its key. Builds without the `acme` feature refuse a leaf
+without it (`APP_SERVER__CERT__EKU`). ACME builds request it, but Let's Encrypt
+does not issue it, so their tokens lack this delegation. Relying parties
+should check the purpose on the leaf in addition to the chain. The adorsys
+signing profile will distribute the root and its SHA-256 fingerprint
+independently of tokens. See the [deployment runbook](deployment-runbook.md)
+for the rollout requirements.
+
 The status token's `sub` names the public status-list URL. The referenced
 credential points to that URL and its status index; that index selects an entry
 in the list. Do not interpret the URL or possession of a token as permission to

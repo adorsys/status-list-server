@@ -24,7 +24,9 @@ Before installation, provide:
   public keys and `issuers:read` and `issuers:write` scopes. Registry loading
   remains mandatory in hosted mode.
 - A sandbox-only signing Secret, default name `sandbox-signing`, with `tls.crt`
-  (the PEM signing chain) and `tls.key` (the matching private key). Override the
+  (the PEM signing chain) and `tls.key` (the matching private key). The leaf
+  certificate must carry the extended key usage id-kp-oauthStatusSigning
+  (`1.3.6.1.5.5.7.3.45`), or the server refuses to start. Override the
   signing entry in `statuslist.secretMounts` to change its name or paths; lists
   are replaced when overlaying values, so retain the database mount too.
 - A separate ingress TLS Secret covering the chosen hostname(s). Transport TLS

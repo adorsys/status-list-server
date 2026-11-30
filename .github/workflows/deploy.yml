@@ -891,9 +891,7 @@ jobs:
       IMAGE_VARIANT: ${{ vars.IMAGE_VARIANT || 'fscert' }}
       SOURCE_REF: ${{ needs.image-source.outputs.source_ref }}
       SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
-      # One values list shared by the preflight helm template and the helm upgrade, so the
-      # Certificate rendered here can never drift from the one Helm later manages. Uses the
-      # literal chart path: a job `env:` value is not re-expanded by the shell.
+      # Use the same values to check the staged issuer and upgrade the release.
       HELM_VALUES_ARGS: |
         -f deploy/helm/chart/values-aws.yaml
         -f deploy/helm/chart/values-production.yaml
@@ -986,20 +984,54 @@ jobs:
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
-      - name: Prepare token-signing certificate before switching pods
+      - name: Verify staged token-signing certificate before switching pods
         run: |
           set -euo pipefail
-          NAMESPACE="${{ env.HELM_NAMESPACE }}"
-          kubectl auth can-i create certificates.cert-manager.io -n "$NAMESPACE" | grep -qx yes \
-            || { echo "::error::Deploy role can't create cert-manager Certificates in $NAMESPACE"; exit 1; }
-          kubectl auth can-i patch certificates.cert-manager.io -n "$NAMESPACE" | grep -qx yes \
-            || { echo "::error::Deploy role can't patch cert-manager Certificates in $NAMESPACE"; exit 1; }
-          helm template "${{ env.HELM_RELEASE_NAME }}" "$CHART_DIR" \
-            --namespace "$NAMESPACE" \
-            $HELM_VALUES_ARGS \
-            --show-only templates/token-signing-certificate.yaml | kubectl apply -f -
+          NAMESPACE="$HELM_NAMESPACE"
           kubectl wait certificate/statuslist-token-signing -n "$NAMESPACE" \
             --for=condition=Ready --timeout=10m
+          ISSUER_PATH='{.spec.issuerRef.group}/{.spec.issuerRef.kind}/{.spec.issuerRef.name}'
+          STAGED_ISSUER=$(kubectl get certificate statuslist-token-signing -n "$NAMESPACE" \
+            -o "jsonpath=$ISSUER_PATH")
+          CHART_ISSUER=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
+            --namespace "$NAMESPACE" $HELM_VALUES_ARGS \
+            --show-only templates/token-signing-certificate.yaml |
+            kubectl create --dry-run=client -f - -o "jsonpath=$ISSUER_PATH")
+          if [[ "$STAGED_ISSUER" != "$CHART_ISSUER" ]]; then
+            echo "::error::The staged signing Certificate issuer differs from the Helm release"
+            exit 1
+          fi
+          ROOT=docs/trust/adorsys-status-list-root.pem
+          if [[ ! -s "$ROOT" ]]; then
+            echo "::error::The approved adorsys status-list root is required before rollout"
+            exit 1
+          fi
+          CERT_DIR=$(mktemp -d)
+          trap 'rm -rf -- "$CERT_DIR"' EXIT
+          kubectl get secret statuslist-token-signing -n "$NAMESPACE" \
+            -o jsonpath='{.data.tls\.crt}' | base64 --decode > "$CERT_DIR/chain.pem"
+          awk -v dir="$CERT_DIR" '
+            /^-----BEGIN CERTIFICATE-----$/ { if (inside) invalid = 1; count++; inside = 1 }
+            inside { print > (dir "/cert-" count ".pem") }
+            !inside && /[^[:space:]]/ { invalid = 1 }
+            /^-----END CERTIFICATE-----$/ { inside = 0 }
+            END { if (invalid || count != 2 || inside) exit 1 }
+          ' "$CERT_DIR/chain.pem" || {
+            echo "::error::The signing Secret must contain the leaf and one intermediate"
+            exit 1
+          }
+          LEAF="$CERT_DIR/cert-1.pem"
+          openssl verify -trusted "$ROOT" -untrusted "$CERT_DIR/cert-2.pem" "$LEAF"
+          if ! openssl x509 -in "$LEAF" -noout -ext extendedKeyUsage |
+            tail -n +2 | tr ',' '\n' |
+            grep -Ex '[[:space:]]*(1\.3\.6\.1\.5\.5\.7\.3\.45|OAuth Status Signing|id-kp-oauthStatusSigning)[[:space:]]*' >/dev/null; then
+            echo "::error::The staged statuslist-token-signing leaf lacks id-kp-oauthStatusSigning"
+            exit 1
+          fi
+          if ! openssl x509 -in "$LEAF" -noout -ext keyUsage | grep -F 'Digital Signature' >/dev/null; then
+            echo "::error::The staged statuslist-token-signing leaf lacks digitalSignature key usage"
+            exit 1
+          fi
 
       - name: Deploy chart
         id: deploy-chart

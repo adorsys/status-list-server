@@ -19,6 +19,8 @@ from cryptography.x509.oid import NameOID
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOSTNAME = "localhost"
 VALIDITY = datetime.timedelta(days=365)
+# id-kp-oauthStatusSigning; the server rejects a signing certificate without it.
+OAUTH_STATUS_SIGNING = x509.ObjectIdentifier("1.3.6.1.5.5.7.3.45")
 
 
 def build_certificate(key: ec.EllipticCurvePrivateKey) -> x509.Certificate:
@@ -49,6 +51,7 @@ def build_certificate(key: ec.EllipticCurvePrivateKey) -> x509.Certificate:
             ),
             critical=True,
         )
+        .add_extension(x509.ExtendedKeyUsage([OAUTH_STATUS_SIGNING]), critical=False)
         .sign(key, hashes.SHA256())
     )
 

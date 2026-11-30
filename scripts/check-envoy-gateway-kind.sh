@@ -156,6 +156,8 @@ if ! ls deploy/helm/chart/charts/*.tgz >/dev/null 2>&1; then
 fi
 helm install "$RELEASE" deploy/helm/chart --namespace "$NAMESPACE" \
   -f deploy/helm/chart/values-envoy-gateway.yaml -f scripts/testdata/envoy-gateway-kind.yaml \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.crt=test_data/certs/dev.crt' \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.key=test_data/certs/dev.key' \
   --set statuslist.image.repository="${IMAGE%:*}" --set statuslist.image.tag="${IMAGE##*:}" \
   --wait --timeout 10m
 

@@ -4,10 +4,16 @@ use async_trait::async_trait;
 #[cfg(not(feature = "acme"))]
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 #[cfg(not(feature = "acme"))]
+use der::Decode;
+#[cfg(not(feature = "acme"))]
 use opentelemetry::{global, metrics::ObservableGauge};
+#[cfg(not(feature = "acme"))]
+use pkcs8::ObjectIdentifier;
 use std::sync::Arc;
 #[cfg(not(feature = "acme"))]
 use std::sync::atomic::{AtomicI64, Ordering};
+#[cfg(not(feature = "acme"))]
+use x509_parser::oid_registry::OID_X509_EXT_EXTENDED_KEY_USAGE;
 
 use crate::domain::{
     models::status_list::StatusListError,
@@ -47,14 +53,22 @@ impl CertificateProvider for AcmeCertificateProvider {
 pub struct ReloadingCertificateProvider {
     active: Arc<ArcSwap<SigningMaterial>>,
     expires_at: Arc<AtomicI64>,
+    required_eku: ObjectIdentifier,
     _expiry_gauge: ObservableGauge<i64>,
 }
 
 #[cfg(not(feature = "acme"))]
 impl ReloadingCertificateProvider {
-    pub async fn from_files(cert_path: String, key_path: String) -> Result<Self, StatusListError> {
+    /// `eku` is the Extended Key Usage OID, as its arcs, that every loaded leaf
+    /// certificate must carry.
+    pub async fn from_files(
+        cert_path: String,
+        key_path: String,
+        eku: &[u64],
+    ) -> Result<Self, StatusListError> {
+        let required_eku = parse_required_eku(eku)?;
         let (material, expires_at) =
-            load_and_validate_signing_material(&cert_path, &key_path).await?;
+            load_and_validate_signing_material(&cert_path, &key_path, &required_eku).await?;
         let expires_at = Arc::new(AtomicI64::new(expires_at));
         let observed = Arc::downgrade(&expires_at);
         let expiry_gauge = global::meter("status-list-server")
@@ -70,6 +84,7 @@ impl ReloadingCertificateProvider {
         Ok(Self {
             active: Arc::new(ArcSwap::from_pointee(material)),
             expires_at,
+            required_eku,
             _expiry_gauge: expiry_gauge,
         })
     }
@@ -81,7 +96,7 @@ impl ReloadingCertificateProvider {
         key_path: &str,
     ) -> Result<(), StatusListError> {
         let (material, expires_at) =
-            load_and_validate_signing_material(cert_path, key_path).await?;
+            load_and_validate_signing_material(cert_path, key_path, &self.required_eku).await?;
         self.active.store(Arc::new(material));
         self.expires_at.store(expires_at, Ordering::Relaxed);
         Ok(())
@@ -105,8 +120,16 @@ pub struct InlineCertificateProvider {
 
 #[cfg(not(feature = "acme"))]
 impl InlineCertificateProvider {
-    pub fn new(cert_pem: String, signing_key_pem: String) -> Result<Self, StatusListError> {
+    /// `eku` is the Extended Key Usage OID, as its arcs, that the leaf
+    /// certificate must carry.
+    pub fn new(
+        cert_pem: String,
+        signing_key_pem: String,
+        eku: &[u64],
+    ) -> Result<Self, StatusListError> {
+        let required_eku = parse_required_eku(eku)?;
         let signing_key = validate_signing_material(&cert_pem, &signing_key_pem)?;
+        ensure_extended_key_usage(&cert_pem, &required_eku)?;
         let certificate_chain = pem_chain_to_base64_der(&cert_pem)?;
         Ok(Self {
             material: Arc::new(SigningMaterial::new(
@@ -129,6 +152,7 @@ impl CertificateProvider for InlineCertificateProvider {
 async fn load_and_validate_signing_material(
     cert_path: &str,
     key_path: &str,
+    required_eku: &ObjectIdentifier,
 ) -> Result<(SigningMaterial, i64), StatusListError> {
     let cert_pem = tokio::fs::read_to_string(cert_path)
         .await
@@ -138,6 +162,7 @@ async fn load_and_validate_signing_material(
         .map_err(|err| StatusListError::Backend(Box::new(err)))?;
     let (signing_key, expires_at) =
         validate_signing_material_with_expiry(&cert_pem, &signing_key_pem)?;
+    ensure_extended_key_usage(&cert_pem, required_eku)?;
     ensure_not_expired(expires_at)?;
     let certificate_chain = pem_chain_to_base64_der(&cert_pem)?;
     Ok((
@@ -165,18 +190,71 @@ pub(crate) fn ensure_not_expired(expires_at: i64) -> Result<(), StatusListError>
 }
 
 #[cfg(not(feature = "acme"))]
+fn parse_required_eku(arcs: &[u64]) -> Result<ObjectIdentifier, StatusListError> {
+    let dotted = arcs
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".");
+    let oid = ObjectIdentifier::new(&dotted).map_err(|_| {
+        invalid_data(format!(
+            "server.cert.eku '{dotted}' is not a valid object identifier"
+        ))
+    })?;
+    if oid == ObjectIdentifier::new_unwrap("2.5.29.37.0") {
+        return Err(invalid_data("server.cert.eku must name a specific purpose"));
+    }
+    Ok(oid)
+}
+
+/// Checks the leaf, the first certificate in the PEM. The leaf must list the
+/// purpose itself: anyExtendedKeyUsage does not count, because the Status
+/// List draft delegates signing authority through this KeyPurposeId. ACME
+/// builds skip the check since public ACME CAs cannot issue it.
+#[cfg(not(feature = "acme"))]
+fn ensure_extended_key_usage(
+    cert_pem: &str,
+    required: &ObjectIdentifier,
+) -> Result<(), StatusListError> {
+    let (_, cert_pem_block) =
+        x509_parser::pem::parse_x509_pem(cert_pem.as_bytes()).map_err(invalid_data)?;
+    let (_, certificate) = x509_parser::parse_x509_certificate(cert_pem_block.contents.as_ref())
+        .map_err(invalid_data)?;
+    let purposes = certificate
+        .get_extension_unique(&OID_X509_EXT_EXTENDED_KEY_USAGE)
+        .map_err(invalid_data)?
+        .map(|extension| Vec::<ObjectIdentifier>::from_der(extension.value))
+        .transpose()
+        .map_err(invalid_data)?;
+    let carries_purpose = purposes.is_some_and(|purposes| purposes.contains(required));
+    if !carries_purpose {
+        return Err(invalid_data(format!(
+            "signing certificate lacks extended key usage {required}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "acme"))]
 pub(crate) fn pem_chain_to_base64_der(cert_pem: &str) -> Result<Vec<String>, StatusListError> {
     let certs = x509_parser::pem::Pem::iter_from_buffer(cert_pem.as_bytes())
         .map(|cert| {
-            cert.map(|pem| BASE64_STANDARD.encode(&pem.contents))
-                .map_err(|err| {
-                    StatusListError::Backend(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        err.to_string(),
-                    )))
-                })
+            let pem = cert.map_err(invalid_data)?;
+            if pem.label != "CERTIFICATE" {
+                return Err(invalid_data(
+                    "certificate chain contains a non-certificate PEM block",
+                ));
+            }
+            let (remaining, _) =
+                x509_parser::parse_x509_certificate(&pem.contents).map_err(invalid_data)?;
+            if !remaining.is_empty() {
+                return Err(invalid_data(
+                    "certificate chain entry has trailing DER data",
+                ));
+            }
+            Ok(BASE64_STANDARD.encode(&pem.contents))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, StatusListError>>()?;
     if certs.is_empty() {
         return Err(StatusListError::Backend(Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -256,13 +334,24 @@ mod tests {
         }
     }
 
+    const STATUS_SIGNING_EKU: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 3, 45];
+
+    fn status_signing_params() -> rcgen::CertificateParams {
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate parameters");
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(
+            STATUS_SIGNING_EKU.to_vec(),
+        )];
+        params
+    }
+
     fn matching_cert_and_key() -> (String, String) {
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
-        (
-            certified_key.cert.pem(),
-            certified_key.signing_key.serialize_pem(),
-        )
+        let key = rcgen::KeyPair::generate().expect("generate key");
+        let cert = status_signing_params()
+            .self_signed(&key)
+            .expect("self-sign certificate")
+            .pem();
+        (cert, key.serialize_pem())
     }
 
     #[test]
@@ -343,6 +432,7 @@ mod tests {
         let provider = ReloadingCertificateProvider::from_files(
             cert_path.to_string_lossy().to_string(),
             key_path.to_string_lossy().to_string(),
+            STATUS_SIGNING_EKU,
         )
         .await
         .expect("provider");
@@ -392,6 +482,7 @@ mod tests {
         let provider = ReloadingCertificateProvider::from_files(
             cert_path.to_string_lossy().to_string(),
             key_path.to_string_lossy().to_string(),
+            STATUS_SIGNING_EKU,
         )
         .await
         .expect("provider");
@@ -411,8 +502,7 @@ mod tests {
             .to_vec();
 
         let signing_key = rcgen::KeyPair::from_pem(&key).expect("parse key");
-        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
-            .expect("certificate parameters");
+        let mut params = status_signing_params();
         params.not_before = time::OffsetDateTime::UNIX_EPOCH;
         params.not_after = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(1);
         let expired = params
@@ -459,8 +549,7 @@ mod tests {
         let cert_path = dir.path().join("statuslist.crt");
         let key_path = dir.path().join("statuslist.key");
         let key = rcgen::KeyPair::generate().expect("generate key");
-        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
-            .expect("certificate parameters");
+        let mut params = status_signing_params();
         params.not_before = time::OffsetDateTime::UNIX_EPOCH;
         params.not_after = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(1);
         let cert = params.self_signed(&key).expect("expired certificate").pem();
@@ -474,6 +563,7 @@ mod tests {
             ReloadingCertificateProvider::from_files(
                 cert_path.to_string_lossy().to_string(),
                 key_path.to_string_lossy().to_string(),
+                STATUS_SIGNING_EKU,
             )
             .await
             .is_err()
@@ -534,8 +624,7 @@ mod tests {
             let key = rcgen::KeyPair::generate().expect("generate key");
             let now = time::OffsetDateTime::now_utc();
             let certificate = |days| {
-                let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
-                    .expect("certificate parameters");
+                let mut params = status_signing_params();
                 params.not_before = now - time::Duration::days(1);
                 params.not_after = now + time::Duration::days(days);
                 params.self_signed(&key).expect("sign certificate").pem()
@@ -549,6 +638,7 @@ mod tests {
             let provider = ReloadingCertificateProvider::from_files(
                 cert_path.to_string_lossy().to_string(),
                 key_path.to_string_lossy().to_string(),
+                STATUS_SIGNING_EKU,
             )
             .await
             .expect("provider");
@@ -591,6 +681,7 @@ mod tests {
         let provider = ReloadingCertificateProvider::from_files(
             cert_path.to_string_lossy().into_owned(),
             key_path.to_string_lossy().into_owned(),
+            STATUS_SIGNING_EKU,
         )
         .await
         .expect("provider");
@@ -617,6 +708,7 @@ mod tests {
         let provider = ReloadingCertificateProvider::from_files(
             cert_path.to_string_lossy().to_string(),
             key_path.to_string_lossy().to_string(),
+            STATUS_SIGNING_EKU,
         )
         .await
         .expect("provider");
@@ -667,6 +759,7 @@ mod tests {
         let provider = ReloadingCertificateProvider::from_files(
             cert_path.to_string_lossy().to_string(),
             key_path.to_string_lossy().to_string(),
+            STATUS_SIGNING_EKU,
         )
         .await
         .expect("provider");
@@ -683,7 +776,7 @@ mod tests {
     #[test]
     fn inline_provider_validates_at_construction() {
         let (cert, key) = matching_cert_and_key();
-        assert!(InlineCertificateProvider::new(cert, key).is_ok());
+        assert!(InlineCertificateProvider::new(cert, key, STATUS_SIGNING_EKU).is_ok());
     }
 
     #[cfg(not(feature = "acme"))]
@@ -691,19 +784,216 @@ mod tests {
     fn inline_provider_rejects_mismatched_cert_and_key() {
         let (cert, _) = matching_cert_and_key();
         let (_, other_key) = matching_cert_and_key();
-        assert!(InlineCertificateProvider::new(cert, other_key).is_err());
+        assert!(InlineCertificateProvider::new(cert, other_key, STATUS_SIGNING_EKU).is_err());
     }
 
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn inline_provider_returns_base64_der_chain() {
         let (cert, key) = matching_cert_and_key();
-        let provider = InlineCertificateProvider::new(cert.clone(), key).expect("provider");
+        let provider = InlineCertificateProvider::new(cert.clone(), key, STATUS_SIGNING_EKU)
+            .expect("provider");
         let material = provider.signing_material().await.expect("material");
         let chain = material.certificate_chain().expect("chain");
         assert_eq!(
             chain,
             pem_chain_to_base64_der(&cert).expect("b64 der").as_slice()
         );
+    }
+
+    #[cfg(not(feature = "acme"))]
+    fn cert_and_key_with_usages(usages: Vec<rcgen::ExtendedKeyUsagePurpose>) -> (String, String) {
+        let key = rcgen::KeyPair::generate().expect("generate key");
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate parameters");
+        params.extended_key_usages = usages;
+        let cert = params
+            .self_signed(&key)
+            .expect("self-sign certificate")
+            .pem();
+        (cert, key.serialize_pem())
+    }
+
+    #[cfg(not(feature = "acme"))]
+    async fn load_from_files(
+        dir: &TempDir,
+        cert: &str,
+        key: &str,
+        eku: &[u64],
+    ) -> Result<ReloadingCertificateProvider, StatusListError> {
+        let cert_path = dir.path().join("tls.crt");
+        let key_path = dir.path().join("tls.key");
+        tokio::fs::write(&cert_path, cert)
+            .await
+            .expect("write cert");
+        tokio::fs::write(&key_path, key).await.expect("write key");
+        ReloadingCertificateProvider::from_files(
+            cert_path.to_string_lossy().into_owned(),
+            key_path.to_string_lossy().into_owned(),
+            eku,
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn filesystem_provider_rejects_certificate_without_extended_key_usage() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = TempDir::new();
+        let (cert, key) = cert_and_key_with_usages(Vec::new());
+
+        let err = load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
+            .await
+            .err()
+            .expect("a leaf without the EKU must be rejected");
+        let message = err.to_string();
+        assert!(message.contains("lacks extended key usage 1.3.6.1.5.5.7.3.45"));
+        assert!(!message.contains("BEGIN"));
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn filesystem_provider_rejects_certificate_with_only_other_usages() {
+        use rcgen::ExtendedKeyUsagePurpose::{Any, ServerAuth};
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+
+        for usages in [vec![ServerAuth], vec![Any]] {
+            let dir = TempDir::new();
+            let (cert, key) = cert_and_key_with_usages(usages.clone());
+            assert!(
+                load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
+                    .await
+                    .is_err(),
+                "a leaf with only {usages:?} must be rejected"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn filesystem_provider_accepts_status_signing_among_other_usages() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = TempDir::new();
+        let (cert, key) = cert_and_key_with_usages(vec![
+            rcgen::ExtendedKeyUsagePurpose::ServerAuth,
+            rcgen::ExtendedKeyUsagePurpose::Other(STATUS_SIGNING_EKU.to_vec()),
+        ]);
+
+        load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
+            .await
+            .expect("a leaf listing the EKU must be accepted");
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[test]
+    fn inline_provider_accepts_an_explicit_standard_eku_override() {
+        let (cert, key) =
+            cert_and_key_with_usages(vec![rcgen::ExtendedKeyUsagePurpose::CodeSigning]);
+        assert!(InlineCertificateProvider::new(cert, key, &[1, 3, 6, 1, 5, 5, 7, 3, 3]).is_ok());
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[test]
+    fn inline_provider_rejects_non_certificate_chain_entries() {
+        let (cert, key) = matching_cert_and_key();
+        let bundle = format!("{cert}-----BEGIN OTHER-----\nAA==\n-----END OTHER-----\n");
+        let error = InlineCertificateProvider::new(bundle, key, STATUS_SIGNING_EKU)
+            .err()
+            .expect("reject non-certificate entry");
+        assert!(error.to_string().contains("non-certificate PEM block"));
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn filesystem_provider_checks_the_leaf_not_the_intermediate() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = TempDir::new();
+        let ca_key = rcgen::KeyPair::generate().expect("generate CA key");
+        let mut ca_params = status_signing_params();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let ca_cert = ca_params.self_signed(&ca_key).expect("CA certificate");
+        let issuer = rcgen::Issuer::new(ca_params, ca_key);
+        let leaf_key = rcgen::KeyPair::generate().expect("generate leaf key");
+        let leaf_params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate parameters");
+        let leaf_cert = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("leaf certificate");
+        let chain = format!("{}{}", leaf_cert.pem(), ca_cert.pem());
+
+        assert!(
+            load_from_files(&dir, &chain, &leaf_key.serialize_pem(), STATUS_SIGNING_EKU)
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn reload_without_extended_key_usage_keeps_last_known_good_material() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = TempDir::new();
+        let (cert, key) = matching_cert_and_key();
+        let provider = load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
+            .await
+            .expect("provider");
+        let original_chain = provider
+            .signing_material()
+            .await
+            .expect("material")
+            .certificate_chain()
+            .expect("certificate chain")
+            .to_vec();
+
+        let (rotated_cert, rotated_key) = cert_and_key_with_usages(Vec::new());
+        let cert_path = dir.path().join("tls.crt");
+        let key_path = dir.path().join("tls.key");
+        tokio::fs::write(&cert_path, rotated_cert)
+            .await
+            .expect("write rotated cert");
+        tokio::fs::write(&key_path, rotated_key)
+            .await
+            .expect("write rotated key");
+        assert!(
+            provider
+                .reload_from_files(
+                    cert_path.to_str().expect("cert path"),
+                    key_path.to_str().expect("key path"),
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            provider
+                .signing_material()
+                .await
+                .expect("retained material")
+                .certificate_chain()
+                .expect("certificate chain"),
+            original_chain
+        );
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn filesystem_provider_rejects_invalid_configured_eku() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let (cert, key) = matching_cert_and_key();
+
+        for eku in [&[][..], &[9, 1][..]] {
+            let dir = TempDir::new();
+            assert!(
+                load_from_files(&dir, &cert, &key, eku).await.is_err(),
+                "configured EKU {eku:?} must be rejected"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[test]
+    fn inline_provider_rejects_certificate_without_extended_key_usage() {
+        let (cert, key) =
+            cert_and_key_with_usages(vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth]);
+        assert!(InlineCertificateProvider::new(cert, key, STATUS_SIGNING_EKU).is_err());
     }
 }

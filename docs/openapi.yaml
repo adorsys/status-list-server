@@ -763,9 +763,10 @@ paths:
 
         The decoded token conforms to the
         [OAuth Status List](https://datatracker.ietf.org/doc/draft-ietf-oauth-status-list/)
-        specification. The token is signed by the server and contains an `x5c`
-        certificate chain in the protected header (JWT) or protected header map
-        (CWT) for verification.
+        specification. JWTs carry a leaf-first chain of base64 DER certificates in
+        the protected `x5c` header. CWTs carry the leaf-first chain as DER bytes
+        in the protected COSE `x5chain` header. The verifier obtains its trust
+        anchor independently and validates the chain and signing purpose.
 
         Supplying `?time=<unix-timestamp>` performs draft-21 §8.4 historical
         resolution. Snapshot retention defaults to 90 days and can be disabled
@@ -1745,7 +1746,7 @@ components:
         (optionally gzip-compressed when `Accept-Encoding` permits gzip) or raw
         COSE_Sign1_Tagged CBOR bytes for CWT. The token is signed by the server
         using the configured signing key and contains the certificate chain in
-        the `x5c` header (JWT) or protected header (CWT).
+        the protected `x5c` header (JWT) or protected COSE `x5chain` header (CWT).
       required:
         - sub
         - iat

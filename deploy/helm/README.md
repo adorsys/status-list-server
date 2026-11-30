@@ -282,7 +282,7 @@ These steps assume the mounts from `values-rotation-example.yaml`.
 
 #### Signing certificate and key
 
-1. Create the new key and certificate, for example `openssl req -x509 -newkey rsa:4096 -keyout new.key -out new.crt`.
+1. Create the new key and certificate, for example `openssl req -x509 -newkey rsa:4096 -keyout new.key -out new.crt -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45`.
 2. Replace them in the external secret store. ESO syncs them to `statuslist-token-keys` and Kubernetes updates the mounted files; data-only syncs don't trigger a rollout.
 3. On its next poll the server reloads both files.
 4. Check the mounted files: `kubectl exec <pod> -- ls -la /etc/secrets/token-keys/`.
@@ -403,7 +403,8 @@ Before the server reports ready it needs its token-signing key and issuer certif
 ```bash
 openssl genpkey -algorithm ED25519 -out signing-key.pem
 openssl req -new -x509 -key signing-key.pem -out issuer-cert.pem -days 365 \
-  -subj "/CN=statuslist.example.com"
+  -subj "/CN=statuslist.example.com" \
+  -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45
 
 kubectl -n statuslist create secret generic signing-credentials \
   --from-file=certificate=issuer-cert.pem \

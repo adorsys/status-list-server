@@ -765,15 +765,23 @@ async fn build_state_impl(config: &AppConfig) -> EyeResult<BuildStateResult> {
             key_inline,
         ) {
             (Some(cp), Some(kp), None, None) => {
-                let p = ReloadingCertificateProvider::from_files(cp.to_owned(), kp.to_owned())
-                    .await
-                    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+                let p = ReloadingCertificateProvider::from_files(
+                    cp.to_owned(),
+                    kp.to_owned(),
+                    &config.server.cert.eku,
+                )
+                .await
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
                 spawn_cert_rotation(config.clone(), p.clone());
                 Arc::new(p)
             }
             (None, None, Some(ci), Some(ki)) => Arc::new(
-                InlineCertificateProvider::new(ci.to_owned(), ki.to_owned())
-                    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?,
+                InlineCertificateProvider::new(
+                    ci.to_owned(),
+                    ki.to_owned(),
+                    &config.server.cert.eku,
+                )
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?,
             ),
             _ if has_fs && has_inline => {
                 return Err(color_eyre::eyre::eyre!(
@@ -1980,6 +1988,21 @@ mod general_tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Static certificate modes require the configured status-signing EKU.
+    #[cfg(not(feature = "acme"))]
+    fn status_signing_certified_key() -> rcgen::CertifiedKey<rcgen::KeyPair> {
+        let signing_key = rcgen::KeyPair::generate().expect("generate test key");
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate parameters");
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(vec![
+            1, 3, 6, 1, 5, 5, 7, 3, 45,
+        ])];
+        let cert = params
+            .self_signed(&signing_key)
+            .expect("generate test cert");
+        rcgen::CertifiedKey { cert, signing_key }
+    }
+
     #[test]
     fn admin_auth_settings_require_a_distinct_audience_and_production_configuration() {
         let production = crate::config::TelemetryEnvironment::Production;
@@ -2223,8 +2246,7 @@ mod general_tests {
                 server
             };
             #[cfg(not(feature = "acme"))]
-            let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-                .expect("generate test cert and key");
+            let certified_key = status_signing_certified_key();
 
             Self {
                 overrides: Vec::from([
@@ -2643,8 +2665,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_with_redis_cache_starts_when_redis_is_unreachable() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2674,8 +2695,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_rejects_redis_cache_without_redis_feature() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2707,8 +2727,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_uses_disabled_cache_when_ttl_is_zero() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2743,8 +2762,7 @@ mod general_tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let (cert_pem, key_pem) = {
-            let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-                .expect("generate test cert and key");
+            let certified_key = status_signing_certified_key();
             (
                 certified_key.cert.pem(),
                 certified_key.signing_key.serialize_pem(),
@@ -2779,6 +2797,36 @@ mod general_tests {
         let result = build_state(&config).await;
         let _ = std::fs::remove_dir_all(&temp_dir);
         assert!(result.is_ok(), "build_state failed: {:?}", result.err());
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn build_state_rejects_inline_certificate_without_default_eku() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("generate test cert and key");
+        let config = AppConfig::load_from_overrides(&[
+            ("APP_DATABASE__BACKEND", "memory"),
+            ("APP_DATABASE__URL", "memory:"),
+            (
+                "APP_SERVER__CERT__STORE__CERTIFICATE",
+                &certified_key.cert.pem(),
+            ),
+            (
+                "APP_SERVER__CERT__STORE__SIGNING_KEY",
+                &certified_key.signing_key.serialize_pem(),
+            ),
+        ])
+        .expect("load config");
+
+        let Err(error) = build_state(&config).await else {
+            panic!("a certificate without id-kp-oauthStatusSigning must be rejected");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("lacks extended key usage 1.3.6.1.5.5.7.3.45")
+        );
     }
 
     #[cfg(not(feature = "acme"))]
