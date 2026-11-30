@@ -891,16 +891,15 @@ jobs:
       IMAGE_VARIANT: ${{ vars.IMAGE_VARIANT || 'fscert' }}
       SOURCE_REF: ${{ needs.image-source.outputs.source_ref }}
       SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
-      # One values list shared by the preflight helm template and the helm upgrade, so the
-      # Certificate rendered here can never drift from the one Helm later manages. Uses the
-      # literal chart path: a job `env:` value is not re-expanded by the shell.
+      # Keep the base values literal so the release Helm tests can read them outside Actions.
+      # Preflight and upgrade use both sets of arguments.
       HELM_VALUES_ARGS: |
         -f deploy/helm/chart/values-aws.yaml
         -f deploy/helm/chart/values-production.yaml
         -f deploy/helm/chart/values-fscert.yaml
         -f deploy/helm/chart/values-datev-staging.yaml
         --set statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers
-        ${{ vars.PORTAL_TELEMETRY_ENABLED == 'true' && '-f deploy/helm/chart/values-portal-telemetry.yaml' || '' }}
+      HELM_PORTAL_TELEMETRY_ARGS: ${{ vars.PORTAL_TELEMETRY_ENABLED == 'true' && '-f deploy/helm/chart/values-portal-telemetry.yaml' || '' }}
       # The hostname values-datev-staging.yaml publishes; the published-surface check probes it.
       PUBLIC_HOST: statuslist.eudi-adorsys.com
     steps:
@@ -1002,7 +1001,7 @@ jobs:
             || { echo "::error::Deploy role can't patch cert-manager Certificates in $NAMESPACE"; exit 1; }
           helm template "${{ env.HELM_RELEASE_NAME }}" "$CHART_DIR" \
             --namespace "$NAMESPACE" \
-            $HELM_VALUES_ARGS \
+            $HELM_VALUES_ARGS $HELM_PORTAL_TELEMETRY_ARGS \
             --show-only templates/token-signing-certificate.yaml | kubectl apply -f -
           kubectl wait certificate/statuslist-token-signing -n "$NAMESPACE" \
             --for=condition=Ready --timeout=10m
@@ -1078,7 +1077,7 @@ jobs:
           # A clean-looking rollback can still leave migration records the old release cannot start on.
           if ! helm upgrade --install ${{ env.HELM_RELEASE_NAME }} "$CHART_DIR" \
             --namespace ${{ env.HELM_NAMESPACE }} \
-            $HELM_VALUES_ARGS \
+            $HELM_VALUES_ARGS $HELM_PORTAL_TELEMETRY_ARGS \
             --set "statuslist.strategy.type=Recreate" \
             --wait \
             --rollback-on-failure \
