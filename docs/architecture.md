@@ -218,9 +218,12 @@ The public and management client address comes from `rate_limit.client_ip_source
 `X-Forwarded-For` only when the peer is listed in `rate_limit.trusted_proxies`
 (`APP_RATE_LIMIT__TRUSTED_PROXIES`, a comma-separated list of addresses or CIDR
 networks), from the right: it skips entries that are themselves trusted
-proxies and keys on the first one that is not. That entry was appended by a
-trusted proxy, so a client cannot choose it; anything a client puts further
-left is ignored, as are `X-Real-Ip` and `Forwarded`. Every `X-Forwarded-For`
+proxies and keys on the first one that is not. When the last proxy appends the
+observed client address and the client is outside the trusted ranges, the
+client cannot choose that entry; anything it puts further left is ignored, as
+are `X-Real-Ip` and `Forwarded`. A caller inside a trusted range can make the
+server skip its address and use a forged entry; reserve those ranges for proxy
+pods or prove such callers cannot reach this route. Every `X-Forwarded-For`
 header line counts, in order, and an unparsable entry, including one that
 carries a port, ends the walk at the nearest trusted address. IPv6 addresses are
 keyed by their /64, since one subscriber usually holds a whole /64.

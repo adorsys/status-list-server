@@ -91,6 +91,30 @@ done
 SH
 }
 
+spoofed_burst() {
+  kubectl exec -i "$1" -- sh -s "$HOST" "$ENVOY_IP" <<'SH'
+set -eu
+host=$1 ip=$2
+rm -rf /tmp/spoof
+mkdir -p /tmp/spoof
+for group in 1 2 3 4 5; do
+  config="/tmp/spoof/requests-$group"
+  i=1
+  while [ "$i" -le 80 ]; do
+    printf 'url = "https://%s/api/v1/status-lists/kind-spoof"\noutput = "/tmp/spoof/%d-%03d.response"\n' \
+      "$host" "$group" "$i" >> "$config"
+    i=$((i + 1))
+  done
+  curl -sk -i --parallel --parallel-max 50 --resolve "$host:443:$ip" \
+    -H "X-Forwarded-For: 198.18.0.$group" --config "$config" >/dev/null 2>&1 || true &
+done
+wait
+for response in /tmp/spoof/*.response; do
+  head -n 1 "$response" | cut -d ' ' -f 2
+done
+SH
+}
+
 response_of() { kubectl exec "$1" -- cat "/tmp/out/$2" | tr -d '\r'; }
 
 first_with_status() {
@@ -260,6 +284,19 @@ elif printf '%s\n%s\n' "$edge" "$forwarded" | grep -qi '^x-ratelimit'; then
   fail "Envoy added X-RateLimit headers"
 else
   pass "no X-RateLimit headers on edge 429s or forwarded responses"
+fi
+
+printf '== forged forwarding headers cannot split the edge bucket\n'
+spoofed_codes=$(spoofed_burst client-c)
+spoofed_total=$(printf '%s\n' "$spoofed_codes" | wc -l | tr -d ' ')
+spoofed_limited=$(printf '%s\n' "$spoofed_codes" | grep -c '^429$' || true)
+spoofed_forwarded=$(printf '%s\n' "$spoofed_codes" | grep -c '^404$' || true)
+if [ "$spoofed_total" -eq 400 ] && [ "$spoofed_limited" -gt 0 ] &&
+  [ "$spoofed_forwarded" -gt 0 ] &&
+  [ "$((spoofed_limited + spoofed_forwarded))" -eq "$spoofed_total" ]; then
+  pass "five forged addresses still shared client-c's edge limit ($spoofed_limited of 400 rejected)"
+else
+  fail "forged forwarding headers: $spoofed_total responses, $spoofed_limited edge 429s, $spoofed_forwarded server 404s"
 fi
 
 printf '== routing on the shared host\n'

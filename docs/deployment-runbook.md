@@ -309,8 +309,16 @@ explains how the edge and server limits fit together.
 
 - **Envoy must see each client's own address.** The edge limits key on the peer
   of each connection Envoy accepts, and Envoy appends that address to
-  `X-Forwarded-For` for the server. If a load balancer replaces it, every client
-  behind it shares one bucket at the edge, and nothing logs a warning. The
+  `X-Forwarded-For` for the server. The reference ClientTrafficPolicy pins
+  `numTrustedHops: 0` and `disableXForwardedForAppend: false`: it uses no
+  client-supplied forwarding hops for edge identity and keeps the observed peer
+  in the forwarded chain. The kind check sends five distinct forged forwarding
+  addresses and verifies they still share one edge rate-limit bucket. The
+  datev rollout requires an NLB with instance targets and
+  `externalTrafficPolicy: Local`; wallet-eks-env#86 must verify both on the
+  generated Service and target group. If a load balancer replaces the peer
+  address, every client behind it shares one bucket at the edge, and nothing
+  logs a warning. The
   server keys them on the load balancer too, unless its address is in
   `APP_RATE_LIMIT__TRUSTED_PROXIES`, as an internal NLB in the EKS node subnets
   can be. Then the server skips it and keys on the `X-Forwarded-For` entry the

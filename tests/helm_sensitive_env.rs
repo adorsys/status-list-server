@@ -2464,6 +2464,10 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         client["spec"]["clientIPDetection"]["xForwardedFor"]["numTrustedHops"],
         0
     );
+    assert_eq!(
+        client["spec"]["clientIPDetection"]["xForwardedFor"]["disableXForwardedForAppend"],
+        false
+    );
 
     for peers in ["ingress", "managementIngress"] {
         let peer = &overlay["statuslist"]["networkPolicy"][peers][0];
