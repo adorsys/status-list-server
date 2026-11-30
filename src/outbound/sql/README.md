@@ -117,6 +117,9 @@ be dropped while another index led by `issuer` exists.
 ### `status_list_history`
 
 Stores historical status list snapshots for time-travel queries.
+Snapshots are removed by the normal expiry sweep or together with their list
+when an operator permanently deletes a retired list after the retirement
+retention period.
 
 | Column        | Type   | Null | Key | Description                                           |
 | ------------- | ------ | ---- | --- | ----------------------------------------------------- |

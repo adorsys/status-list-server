@@ -775,7 +775,9 @@ paths:
         this capability only after considering the privacy implications in §12.7.
         When retention is disabled, `?time=` requests return `404`; draft-21
         §8.4 says unsupported `time` parameters SHOULD return `501`, so this is
-        a documented implementation limitation.
+        a documented implementation limitation. If an operator permanently
+        deletes a retired list after its retention period, direct reads and
+        historical reads for that list return `404`.
       security: []
       parameters:
         - name: list_id

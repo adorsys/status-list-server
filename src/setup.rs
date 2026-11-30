@@ -313,7 +313,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
 }
 
 pub const LIST_QUOTA_USAGE: &str =
-    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire> [list_id...]
+    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire|delete> [list_id...]
 
   status   show enforcement and each issuer's active and retired counts
   recount  recompute every issuer's active-list count (refused while enforced)
@@ -322,9 +322,11 @@ pub const LIST_QUOTA_USAGE: &str =
   disable  stop enforcing the quota
   retire   stop writes and aggregation for each list; free its quota slot
   unretire restore writes and aggregation for each list if quota allows
+  delete   permanently delete retired lists after 90 days; requires explicit token-safety confirmation
 
 For retire or unretire, pass IDs directly, `-` for newline-delimited stdin,
-or `--ids-file <path>` for newline-delimited IDs from a file.";
+or `--ids-file <path>` for newline-delimited IDs from a file. Delete accepts
+direct IDs only and requires `--confirm-no-live-tokens` after the IDs.";
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -335,6 +337,7 @@ enum ListQuotaAction {
     Disable,
     Retire,
     Unretire,
+    Delete,
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
@@ -349,6 +352,7 @@ impl TryFrom<&str> for ListQuotaAction {
             "disable" => Ok(Self::Disable),
             "retire" => Ok(Self::Retire),
             "unretire" => Ok(Self::Unretire),
+            "delete" => Ok(Self::Delete),
             _ => Err(color_eyre::eyre::eyre!(LIST_QUOTA_USAGE)),
         }
     }
@@ -362,10 +366,18 @@ pub async fn run_list_quota_command(
     list_ids: &[String],
 ) -> EyeResult<String> {
     let parsed_action = ListQuotaAction::try_from(action)?;
-    if matches!(
+    let confirm_no_live_tokens = list_ids.iter().any(|id| id == "--confirm-no-live-tokens");
+    let ids: Vec<_> = list_ids
+        .iter()
+        .filter(|id| id.as_str() != "--confirm-no-live-tokens")
+        .cloned()
+        .collect();
+    let needs_ids = matches!(
         parsed_action,
-        ListQuotaAction::Retire | ListQuotaAction::Unretire
-    ) != !list_ids.is_empty()
+        ListQuotaAction::Retire | ListQuotaAction::Unretire | ListQuotaAction::Delete
+    );
+    if needs_ids != !ids.is_empty()
+        || (confirm_no_live_tokens != (parsed_action == ListQuotaAction::Delete))
     {
         return Err(color_eyre::eyre::eyre!("{LIST_QUOTA_USAGE}"));
     }
@@ -418,13 +430,30 @@ pub async fn run_list_quota_command(
                 HashMap::new()
             };
             let changes =
-                list_quota::set_retired(&db, list_ids, retired, &tiers, &registry_tiers).await?;
+                list_quota::set_retired(&db, &ids, retired, &tiers, &registry_tiers).await?;
             let mut output = format!("{action}d {} status list(s)", changes.len());
             for change in changes {
                 output.push_str(&format!(
                     "\n  {}: {} ({} active)",
                     change.issuer, change.list_id, change.active_count
                 ));
+            }
+            Ok(output)
+        }
+        ListQuotaAction::Delete => {
+            let deleted = list_quota::delete_retired(
+                &db,
+                &ids,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                config.status_list.snapshot_retention_secs,
+            )
+            .await?;
+            let mut output = format!(
+                "permanently deleted {} retired status list(s) and their history",
+                deleted.len()
+            );
+            for list_id in deleted {
+                output.push_str(&format!("\n  {list_id}"));
             }
             Ok(output)
         }

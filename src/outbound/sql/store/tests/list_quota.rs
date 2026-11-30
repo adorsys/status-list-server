@@ -277,6 +277,73 @@ on_every_backend!(assert_retirement_releases_quota_without_losing_reads:
     test_mysql_retirement_releases_quota_without_losing_reads,
     test_postgres_retirement_releases_quota_without_losing_reads);
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn test_delete_retired_requires_retention_and_removes_history() {
+    use crate::outbound::sql::models::{status_list_history, status_lists};
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    let db = fixtures::sqlite_connection().await;
+    seed_retirement_lists(&db).await;
+    let retired_at = 1_000_000;
+    let mut list: status_lists::ActiveModel = status_lists::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    list.retired_at = Set(Some(retired_at));
+    list.update(&*db).await.unwrap();
+
+    let early = retired_at + list_quota::MIN_RETIRED_RETENTION_SECS - 1;
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["first".into()], early, 0).await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let configured_retention = 180 * 24 * 60 * 60;
+    assert!(matches!(
+        list_quota::delete_retired(
+            &db,
+            &["first".into()],
+            retired_at + configured_retention - 1,
+            configured_retention as u64,
+        )
+        .await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+
+    let eligible = retired_at + list_quota::MIN_RETIRED_RETENTION_SECS;
+    assert_eq!(
+        list_quota::delete_retired(&db, &["first".into(), "first".into()], eligible, 0)
+            .await
+            .unwrap(),
+        ["first"]
+    );
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        status_list_history::Entity::find()
+            .filter(status_list_history::Column::ListId.eq("first"))
+            .all(&*db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 async fn assert_unretire_obeys_quota(db: Arc<DatabaseConnection>, backend: &str) {
     seed_retirement_lists(&db).await;
     let store = SeaOrmStore::<StatusListRecord>::new(db.clone());

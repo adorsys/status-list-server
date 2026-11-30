@@ -814,6 +814,7 @@ example `kubectl exec deploy/<release> -- /app/status-list-server list-quota sta
 | `status-list-server list-quota disable` | Stops enforcing the quota                                                       |
 | `status-list-server list-quota retire <list_id>...` | Retires lists and releases quota slots in one transaction |
 | `status-list-server list-quota unretire <list_id>...` | Restores lists if the issuer stays within the cap |
+| `status-list-server list-quota delete <list_id>... --confirm-no-live-tokens` | Permanently deletes eligible retired lists and their snapshots |
 
 For a large retirement batch, pass `--ids-file <path>` or `-` to read one list ID per line
 from a file or standard input. Duplicate IDs in one batch are processed once. The command
@@ -824,6 +825,19 @@ retires it. The server cannot verify token expiry. Retirement keeps the list URI
 `?time=` snapshots readable; `snapshot_retention_secs` continues to prune old snapshots.
 `unretire` reverses an early retirement, but fails when it would exceed the configured quota.
 These operator commands apply to SQL backends; the memory backend has no durable retirement state.
+
+Physical deletion is explicit and irreversible. The server cannot determine whether an issuer's
+Referenced Tokens still point to a list, so the operator must verify that none remain and pass
+`--confirm-no-live-tokens`. A retired list cannot be deleted until at least 90 days after its recorded
+`retired_at`, or longer when `snapshot_retention_secs` is configured above 90 days. Deletion removes the list,
+its allocations, and every historical snapshot for that list. After deletion, direct GET and
+historical `?time=` requests return `404`, and `issuer_lists` is unchanged because retired lists
+already release their quota slot. The command prints every deleted ID for the operator's audit
+record. There is no automatic deletion job.
+
+If a list is deleted in error, restore the database from a backup that includes both the list and
+its history. Restoring only one table can leave the list without its historical snapshots or
+allocation state.
 
 ### Upgrading to the list quota
 
