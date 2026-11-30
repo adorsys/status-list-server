@@ -164,7 +164,7 @@ statuslist:
     APP_RATE_LIMIT__PERMISSIVE_BURST_SIZE: "1000"
     # May be a fraction of a second.
     APP_RATE_LIMIT__PERMISSIVE_PERIOD_SECS: "0.005"
-    # Admin issuer API, per client address: burst 100, one request replenished each second.
+    # Admin issuer API, per TCP peer: burst 100, one request replenished each second.
     APP_RATE_LIMIT__ADMIN_BURST_SIZE: "100"
     APP_RATE_LIMIT__ADMIN_PERIOD_SECS: "1"
     APP_LIMITS__MAX_BODY_SIZE_BYTES: "2097152"

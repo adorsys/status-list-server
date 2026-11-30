@@ -35,7 +35,8 @@ info:
     proxy listed in `APP_RATE_LIMIT__TRUSTED_PROXIES`, the rightmost
     `X-Forwarded-For` entry that is not a trusted proxy
     (`rightmost_x_forwarded_for`). `X-Forwarded-For` from any other peer is
-    ignored, so a client cannot choose its own key. IPv6 clients share one
+    ignored, so a client cannot choose its own key. The admin listener always
+    keys on the TCP peer. IPv6 clients share one
     bucket per /64.
 
       * **writes**: every authenticated management route

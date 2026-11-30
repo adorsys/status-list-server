@@ -305,7 +305,7 @@ kubectl rollout status "deployment/$deployment" -n "$namespace" --timeout 2m
 assert_candidate_ready
 assert_exported_aggregation_ids
 node scripts/generate-direct-upgrade-fixture.js token "$fixture_dir"
-kubectl port-forward -n "$namespace" "pod/$pod" 18081:8001 > "$fixture_dir/management-forward.log" 2>&1 &
+kubectl port-forward -n "$namespace" "pod/$pod" 18081:8001 18080:8000 > "$fixture_dir/management-forward.log" 2>&1 &
 port_forward_pid=$!
 http_status=
 for _ in {1..20}; do
@@ -315,14 +315,29 @@ for _ in {1..20}; do
   [[ "$http_status" == 200 ]] && break
   sleep 1
 done
-kill "$port_forward_pid" 2>/dev/null || true
-wait "$port_forward_pid" 2>/dev/null || true
-port_forward_pid=
 [[ "$http_status" == 200 ]] || { echo "::error::Migrated issuer could not authenticate (HTTP ${http_status:-none})."; exit 1; }
 jq -e --arg id "$aggregation_first" '.aggregation_id == $id' "$fixture_dir/credentials-response" > /dev/null || {
   echo "::error::Management endpoint returned the wrong aggregation ID."
   exit 1
 }
+list_id=95d3ec6b-9853-4035-ae2b-fd3d2ce728dd
+list_path="/api/v1/status-lists/$list_id"
+http_status=$(curl --silent --show-error --output "$fixture_dir/published-list" \
+  --write-out '%{http_code}' --header "Authorization: Bearer $(cat "$fixture_dir/token")" \
+  --header 'Content-Type: application/json' --request PUT \
+  --data '{"statuses":[{"index":0,"status":0}]}' \
+  "http://127.0.0.1:18081$list_path/statuses")
+[[ "$http_status" == 201 ]] || { echo "::error::Migrated issuer could not publish (HTTP $http_status)."; exit 1; }
+jq -e --arg id "$list_id" '.list_id == $id' "$fixture_dir/published-list" >/dev/null
+curl --fail --silent --show-error --header 'Accept: application/statuslist+jwt' \
+  --output "$fixture_dir/published-token" "http://127.0.0.1:18080$list_path"
+grep -Eq '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$' "$fixture_dir/published-token" || {
+  echo "::error::Public read did not return a compact signed status-list JWT."
+  exit 1
+}
+kill "$port_forward_pid" 2>/dev/null || true
+wait "$port_forward_pid" 2>/dev/null || true
+port_forward_pid=
 # Observe a full liveness interval after Ready before accepting the restart count.
 sleep 45
 assert_candidate_ready
