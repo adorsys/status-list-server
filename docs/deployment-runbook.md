@@ -1130,9 +1130,11 @@ until consumers have verified the new chain.
 Publish the approved root PEM at `docs/trust/adorsys-status-list-root.pem`
 and publish its fingerprint and stable URL before asking consumers to install it. Verify the staged Secret contains the leaf and intermediate
 in order, and verify both JWT and CWT using only the approved root. The
-tagged deployment checks the staged Certificate, leaf signing purpose,
-and chain against the approved root before replacing pods. Its deploy role needs read access to the Certificate and
-signing Secret. Provision any missing RBAC through the Terraform PR.
+tagged deployment checks that the staged Certificate request matches Helm.
+Before replacing pods, it verifies the leaf DNS identity, signing purpose,
+chain against the approved root, and key match from the same Secret snapshot.
+The deploy role needs read access to the Certificate and signing Secret.
+Provision any missing RBAC through the Terraform PR.
 
 Once the file-backed release is stable and rollback to the AWS signer is no
 longer planned, deactivate the IAM key in `statuslist-aws-credentials`, remove
