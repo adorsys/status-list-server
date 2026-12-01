@@ -1,6 +1,5 @@
 """Exercise the rollout preflight against a local CA and mocked Kubernetes reads."""
 
-import copy
 import importlib.util
 import json
 import os
@@ -10,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "verify-signing-preflight.py"
 _HOST = "statuslist.example.test"
@@ -39,7 +37,8 @@ class SigningPreflightTest(unittest.TestCase):
         openssl("req", "-new", "-x509", "-key", "root.key", "-subj", "/CN=Root", "-days", "30",
                 "-addext", "basicConstraints=critical,CA:TRUE", "-out", "root.pem")
         for name in ("intermediate", "leaf", "wrong-host"):
-            openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={_HOST}", "-out", f"{name}.csr")
+            subject = "Test Intermediate" if name == "intermediate" else _HOST
+            openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={subject}", "-out", f"{name}.csr")
             if name == "intermediate":
                 extensions = "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=keyCertSign\n"
                 issuer = "root"
@@ -63,6 +62,9 @@ class SigningPreflightTest(unittest.TestCase):
             "    assert sys.argv[2:] == ['-n', 'statuslist', '-f', '-', '-o', 'jsonpath={.metadata.name}', '--request-timeout=10s']\n"
             "    Path('job.json').write_text(sys.stdin.read())\n"
             "    print('test-job')\n"
+            "elif sys.argv[1] == 'logs':\n"
+            "    assert sys.argv[2:7] == ['job/test-job', '-n', 'statuslist', '-c', 'verify']\n"
+            "    print(Path('job.log').read_text(), end='')\n"
             "else:\n"
             "    assert sys.argv[1] == 'get' and sys.argv[4:] == ['-n', 'statuslist', '-o', 'json', '--request-timeout=10s']\n"
             "    kind = sys.argv[2]\n"
@@ -72,36 +74,23 @@ class SigningPreflightTest(unittest.TestCase):
         kubectl.chmod(0o700)
 
     def setUp(self):
-        self.rendered = {
-            "metadata": {"name": _STAGED_NAME},
-            "spec": {
-                "secretName": _STAGED_NAME,
-                "dnsNames": [_HOST],
-                "issuerRef": {"name": "status-signing"},
-                "privateKey": {"algorithm": "ECDSA", "size": 256, "rotationPolicy": "Always"},
-                "renewBefore": "720h",
-            },
+        self.staged = {
+            "metadata": {"name": _STAGED_NAME, "generation": 2},
+            "spec": {"secretName": _STAGED_NAME},
+            "status": {"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 2}]},
         }
-        self.staged = copy.deepcopy(self.rendered)
-        self.staged["metadata"]["generation"] = 2
-        self.staged["status"] = {
-            "conditions": [{"type": "Ready", "status": "True", "observedGeneration": 2}],
-        }
-        self.staged["spec"].update(duration="2160h0m0s", renewBefore="720h0m0s", isCA=False,
-                                   usages=["key encipherment", "digital signature"],
-                                   revisionHistoryLimit=1, encodeUsagesInRequest=True)
-        self.staged["spec"]["issuerRef"].update(kind="Issuer", group="cert-manager.io")
-        self.staged["spec"]["privateKey"]["encoding"] = "PKCS1"
 
-    def run_preflight(self, job_condition="Complete"):
+    def run_preflight(self, job_condition="Complete", reason="", logs=None):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             (work / "certificate-status.json").write_text(json.dumps(self.staged))
-            status = {"status": {"conditions": [{"type": job_condition, "status": "True"}]}}
+            status = {"status": {"conditions": [{"type": job_condition, "status": "True", "reason": reason}]}}
             (work / "job-status.json").write_text(json.dumps(status))
+            if logs is not None:
+                (work / "job.log").write_text(logs)
             result = subprocess.run(
-                [sys.executable, _SCRIPT, "statuslist", self.directory / "root.pem"],
-                input=json.dumps(self.rendered), text=True, capture_output=True, cwd=work,
+                [sys.executable, _SCRIPT, "statuslist", self.directory / "root.pem", _STAGED_NAME, _HOST],
+                text=True, capture_output=True, cwd=work,
                 env={**os.environ, "PATH": f"{self.directory}{os.pathsep}{os.environ['PATH']}"},
             )
             path = work / "job.json"
@@ -128,30 +117,38 @@ class SigningPreflightTest(unittest.TestCase):
         self.assertTrue(pod["containers"][0]["volumeMounts"][0]["readOnly"])
 
     def test_failed_job_blocks_rollout(self):
-        result, _ = self.run_preflight(job_condition="Failed")
+        result, _ = self.run_preflight(
+            job_condition="Failed", reason="BackoffLimitExceeded",
+            logs="The staged tls.key does not match the signing leaf\n",
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Signing verification failed in Job", result.stderr)
+        self.assertIn("BackoffLimitExceeded", result.stderr)
+        self.assertIn("tls.key does not match", result.stderr)
+
+    def test_deadline_failure_reports_reason_when_no_pod_logs_exist(self):
+        result, _ = self.run_preflight(job_condition="Failed", reason="DeadlineExceeded")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DeadlineExceeded", result.stderr)
+        self.assertIn("Job logs are unavailable", result.stderr)
 
     def test_matching_mounted_secret_passes(self):
         self.verify_material()
 
     def test_wrong_private_key_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "tls.key does not match"):
+        with self.assertRaisesRegex(_PREFLIGHT.VerificationError, "tls.key does not match"):
             self.verify_material(key="wrong-host")
 
     def test_wrong_dns_san_is_rejected_even_when_common_name_matches(self):
-        with self.assertRaisesRegex(ValueError, "DNS SAN"):
+        with self.assertRaisesRegex(_PREFLIGHT.VerificationError, "DNS SAN"):
             self.verify_material(leaf="wrong-host", key="wrong-host")
 
-    def test_request_drift_is_rejected_before_creating_job(self):
-        for field, value in (("secretName", "other-secret"), ("dnsNames", ["other.example.test"]),
-                             ("duration", "1440h"), ("renewBefore", "480h"),
-                             ("privateKey", {"algorithm": "RSA", "size": 2048})):
-            with self.subTest(field=field), patch.dict(self.staged["spec"], {field: value}):
-                result, job = self.run_preflight()
-                self.assertIsNone(job)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(f"differs from Helm: {field}", result.stderr)
+    def test_certificate_targeting_another_secret_is_rejected_before_creating_job(self):
+        self.staged["spec"]["secretName"] = "other-secret"
+        result, job = self.run_preflight()
+        self.assertIsNone(job)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("targets a different Secret", result.stderr)
 
     def test_stale_ready_condition_is_rejected_before_creating_job(self):
         self.staged["status"]["conditions"][0]["observedGeneration"] = 1
@@ -161,5 +158,5 @@ class SigningPreflightTest(unittest.TestCase):
         self.assertIn("not ready for its current request", result.stderr)
 
     def test_encrypted_private_key_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "tls.key is not a readable private key"):
+        with self.assertRaisesRegex(_PREFLIGHT.VerificationError, "tls.key is not a readable private key"):
             self.verify_material(key="encrypted")

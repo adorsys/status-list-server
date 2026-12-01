@@ -44,7 +44,7 @@ For production, pin the exact artifact by digest rather than tag. A digest is va
 * `mysql.auth.username`, `mysql.auth.database`, `mysql.service.port`: connection defaults for an external MySQL database after `APP_DATABASE__HOST` is set.
 * `statuslist.image.variant`: selected image variant when no explicit `tag` or `digest` is set (`fscert`, `aws`, `gcp`, `azure`, or `vault`).
 * `statuslist.image.digest`: takes precedence over `statuslist.image.tag` and renders `repository@digest`.
-* `tokenSigningCertificate`: optionally creates a dedicated cert-manager Certificate and Secret for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`; `issuerKind` (default `ClusterIssuer`) and `issuerGroup` (default `cert-manager.io`) make the issuer configurable. `duration` sets the requested leaf lifetime and `renewBefore` defaults to 30 days. To stage a replacement for the EKS release, set `name` and the `signing-material` mount's `secretName` to the staged name. Set `enabled=false` if infrastructure owns the Certificate and match the staged request, including any explicit `usages`. See the [deployment runbook](../../docs/deployment-runbook.md).
+* `tokenSigningCertificate`: optionally renders a cert-manager Certificate for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`. The `name` sets both the Certificate name and the signing Secret name. The optional `usages` list overrides cert-manager's default key usages. The `issuerKind` defaults to `ClusterIssuer`, `issuerGroup` defaults to `cert-manager.io`, and `renewBefore` defaults to 30 days. Set `duration` to request a particular leaf lifetime. See the [deployment runbook](../../docs/deployment-runbook.md).
 
 ## Configure Your Secrets
 

@@ -616,8 +616,9 @@ kubectl get deploy -n <namespace> <release>-status-list-server-deployment \
   **or**
 - Use the `-fscert` image and provide matching certificate + signing-key files through
   `statuslist.secretMounts`, setting `APP_SERVER__CERT__STORE__CERTIFICATE_PATH` and
-  `APP_SERVER__CERT__STORE__SIGNING_KEY_PATH` from that mounted Secret. See `values-local.yaml`
-  for a ready-to-run local example and `values.yaml` for the generic `secretMounts` shape.
+  `APP_SERVER__CERT__STORE__SIGNING_KEY_PATH` from that mounted Secret. See the [local Helm quick start](LOCAL_DEPLOYMENT.md#4-deploy) for the install command
+  that supplies the development certificate and key, and `values.yaml` for the generic
+  `secretMounts` shape.
 
 **Prevention:** For any local/dev run, decide up front whether you want automated ACME issuance
 or static certificate files. Use an ACME-enabled image only when DNS credentials are configured;

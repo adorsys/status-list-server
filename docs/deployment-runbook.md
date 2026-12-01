@@ -1122,25 +1122,18 @@ Set the `slo.certExpiry*` thresholds to page within the remaining recovery
 window and alert separately on intermediate expiry.
 
 Tagged deployments require the approved root PEM at
-`docs/trust/adorsys-status-list-root.pem`. Before switching pods, the preflight
-compares the staged cert-manager Certificate request with Helm and checks that
-the rendered Deployment mounts the same Secret. A short-lived Job verifies
-the chain, DNS SAN, signing purpose, and key match using the mounted Secret.
-The deploy role needs to get Certificates and create and get Jobs in the
-release namespace. The preflight uses Job status in CI and does not read the
-signing Secret through the Kubernetes API. Cluster operators can inspect
-failed Job logs before the Job expires.
+`docs/trust/adorsys-status-list-root.pem` and an infrastructure-managed
+Certificate with the same name as the signing Secret. The Certificate must
+be ready for its current generation. Before switching pods, a short-lived
+Job checks the chain, DNS SAN, signing purpose, and key match. The deploy
+role needs access to read the Certificate, create and read the Job, and
+read the verifier pod's logs.
 
-To change the issuer or certificate request for a running release, stage a
-separately named Certificate and Secret. Set `tokenSigningCertificate.name`
-and the `signing-material` mount's `secretName` to the staged name in the
-release overlay. Match the issuer, lifetime, renewal lead time and usages to
-the staged Certificate. Set `tokenSigningCertificate.enabled=false` when the
-infrastructure release owns the Certificate. Preflight still renders the
-expected request for comparison. The app release switches its mount during
-the Helm upgrade. Confirm that the previous signing Secret will survive the
-upgrade and keep it available for rollback. The initial PKI cutover is tracked
-in #779 and #797.
+To switch signers for a running release, stage a separately named Certificate
+and Secret. Set the `signing-material` mount's `secretName` to the staged name
+and set `tokenSigningCertificate.enabled=false` in the release overlay.
+Confirm that the previous signing Secret will survive the upgrade and keep
+it available for rollback.
 
 Once the file-backed release is stable and rollback to the AWS signer is no
 longer planned, deactivate the IAM key in `statuslist-aws-credentials`, remove

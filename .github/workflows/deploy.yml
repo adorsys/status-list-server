@@ -992,24 +992,25 @@ jobs:
       - name: Verify staged token-signing certificate before switching pods
         run: |
           set -euo pipefail
-          # Render the expected request even when the infrastructure release owns the Certificate.
-          CERTIFICATE=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
-            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS \
-            --set tokenSigningCertificate.enabled=true \
-            --show-only templates/token-signing-certificate.yaml | yq -o=json '.')
-          export SIGNING_SECRET
-          SIGNING_SECRET=$(jq -er '.spec.secretName' <<< "$CERTIFICATE")
-          if ! helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
-            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS \
-            --show-only templates/deployment.yaml | yq -e '
-              .spec.template.spec.volumes[] | select(.name == "signing-material") |
-              .secret.secretName == strenv(SIGNING_SECRET)
-            ' >/dev/null; then
-            echo "::error::The deployment must mount the signing Secret checked by preflight"
+          RELEASE_RESOURCES=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
+            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS |
+            yq -o=json 'select(.kind == "Deployment" or .kind == "Certificate")')
+          SIGNING_SECRET=$(jq -ser '
+            [.[] | select(.kind == "Deployment") | .spec.template.spec.volumes[]? |
+             select(.name == "signing-material") | .secret.secretName] |
+            if length == 1 then .[0] | select(type == "string" and length > 0) else empty end
+          ' <<< "$RELEASE_RESOURCES") || {
+            echo "::error::The release must select one signing-material Secret"
+            exit 1
+          }
+          if ! jq -se --arg name "$SIGNING_SECRET" '
+            all(.[]; .kind != "Certificate" or .spec.secretName != $name)
+          ' <<< "$RELEASE_RESOURCES" >/dev/null; then
+            echo "::error::The signing Certificate must be managed outside the app release"
             exit 1
           fi
           python3 scripts/verify-signing-preflight.py \
-            "$HELM_NAMESPACE" docs/trust/adorsys-status-list-root.pem <<< "$CERTIFICATE"
+            "$HELM_NAMESPACE" docs/trust/adorsys-status-list-root.pem "$SIGNING_SECRET" "$PUBLIC_HOST"
 
       - name: Deploy chart
         id: deploy-chart

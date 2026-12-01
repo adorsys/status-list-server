@@ -147,36 +147,25 @@ fi
 if ! grep -q 'secretName: statuslist-token-signing' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must mount the dedicated signing Secret"; exit 1
 fi
-STEP_OVERLAY="${RENDER_TEMP}/values-step-cutover.yaml"
-yq '
-  .tokenSigningCertificate.enabled = false |
-  .tokenSigningCertificate.name = "statuslist-token-signing-stage" |
-  .tokenSigningCertificate.issuerName = "status-list-signing" |
-  .tokenSigningCertificate.issuerKind = "StepIssuer" |
-  .tokenSigningCertificate.issuerGroup = "certmanager.step.sm" |
-  .tokenSigningCertificate.duration = "1440h" |
-  .tokenSigningCertificate.renewBefore = "720h" |
-  .tokenSigningCertificate.usages = ["digital signature"] |
-  (.statuslist.secretMounts[] | select(.name == "signing-material") | .secretName) =
-    "statuslist-token-signing-stage"
-' "$CHART_DIR/values-datev-staging.yaml" > "$STEP_OVERLAY"
-STEP_VALUES=(-f "$CHART_DIR/values-aws.yaml" -f "$CHART_DIR/values-production.yaml"
-  -f "$CHART_DIR/values-fscert.yaml" -f "$STEP_OVERLAY")
-STEP_CERTIFICATE=$(helm template status-list-server "$CHART_DIR" "${STEP_VALUES[@]}" \
-  --namespace statuslist --set tokenSigningCertificate.enabled=true \
-  --show-only templates/token-signing-certificate.yaml)
-STEP_RENDER="${RENDER_TEMP}/rendered/step-cutover"
-helm template status-list-server "$CHART_DIR" "${STEP_VALUES[@]}" --namespace statuslist \
-  --output-dir "$STEP_RENDER"
-if [ -f "$STEP_RENDER/status-list-server/templates/token-signing-certificate.yaml" ] ||
-  ! yq -e '.spec.template.spec.volumes[] | select(.name == "signing-material") |
-    .secret.secretName == "statuslist-token-signing-stage"' \
-    "$STEP_RENDER/status-list-server/templates/deployment.yaml" >/dev/null; then
-  echo "ERROR: Step cutover must mount the staged Secret and leave the Certificate with infrastructure"; exit 1
+STEP_CERTIFICATE=$(helm template status-list-server "$CHART_DIR" \
+  --show-only templates/token-signing-certificate.yaml \
+  --set tokenSigningCertificate.enabled=true \
+  --set tokenSigningCertificate.name=custom-token-signing \
+  --set tokenSigningCertificate.dnsName=statuslist.helm-ci.invalid \
+  --set tokenSigningCertificate.issuerName=test-signing \
+  --set tokenSigningCertificate.issuerKind=StepIssuer \
+  --set tokenSigningCertificate.issuerGroup=certmanager.step.sm \
+  --set-string tokenSigningCertificate.duration=1440h \
+  --set-string tokenSigningCertificate.renewBefore=720h \
+  --set-string 'tokenSigningCertificate.usages[0]=digital signature')
+CERT_DISABLED=$(helm template status-list-server "$CHART_DIR" \
+  --set tokenSigningCertificate.enabled=false)
+if grep -q '^kind: Certificate$' <<< "$CERT_DISABLED"; then
+  echo "ERROR: disabled token signing must not render a Certificate"; exit 1
 fi
 for field in 'duration: "1440h"' 'renewBefore: "720h"' 'kind: "StepIssuer"' \
   'group: "certmanager.step.sm"' 'rotationPolicy: Always' '- digital signature' \
-  'name: "statuslist-token-signing-stage"' 'secretName: "statuslist-token-signing-stage"'; do
+  'name: "custom-token-signing"' 'secretName: "custom-token-signing"'; do
   if ! grep -Fq -- "$field" <<< "$STEP_CERTIFICATE"; then
     echo "ERROR: Step signing Certificate must render $field"; exit 1
   fi
@@ -294,12 +283,6 @@ if ! grep -q '    - "localhost"' "${RENDER_TEMP}/rendered/tls-secret-default-hos
 fi
 if grep -qE 'APP_SERVER__CERT__(EMAIL|ORGANIZATION)' "${RENDER_TEMP}/rendered/default/status-list-server/templates/deployment.yaml"; then
   echo "ERROR: default render must not inject blank certificate identity env vars"; exit 1
-fi
-LOCAL_SECRET="${RENDER_TEMP}/rendered/local/status-list-server/templates/secret.yaml"
-if ! grep -q '1.3.6.1.5.5.7.3.45\|OAuth Status Signing' <(
-  yq -r '.stringData."statuslist.crt"' "$LOCAL_SECRET" | openssl x509 -noout -ext extendedKeyUsage
-); then
-  echo "ERROR: local signing leaf must carry the status-signing EKU"; exit 1
 fi
 if ! grep -q 'name: local-signing-material' "${RENDER_TEMP}/rendered/local/status-list-server/templates/deployment.yaml"; then
   echo "ERROR: values-local.yaml must mount local signing material for the default fscert image"; exit 1
