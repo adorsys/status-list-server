@@ -470,24 +470,10 @@ jobs:
           persist-credentials: false
 
       - name: Install Tombi
-        run: |
-          set -euo pipefail
-          version=1.11.3
-          package="tombi-cli-${version}-x86_64-unknown-linux-musl"
-          download_dir=$(mktemp -d)
-          trap 'rm -rf -- "$download_dir"' EXIT
-          cd "$download_dir"
-          curl --fail --silent --show-error --location --retry 3 \
-            --output tombi.tar.gz "https://github.com/tombi-toml/tombi/releases/download/v${version}/${package}.tar.gz"
-          printf '%s  %s\n' '36672279d05f093455f01fa5a2799a8cc2162a9195cbbb23f0f8d1107d0de497' tombi.tar.gz |
-            sha256sum --check
-          tar -xzf tombi.tar.gz -- "${package}/tombi"
-          mkdir -p "$RUNNER_TEMP/tombi-bin"
-          install -m 0755 "${package}/tombi" "$RUNNER_TEMP/tombi-bin/tombi"
-          printf '%s\n' "$RUNNER_TEMP/tombi-bin" >> "$GITHUB_PATH"
+        run: npm ci --prefix scripts/local-ci/node --ignore-scripts --no-audit --no-fund
 
       - name: Validate TOML files
-        run: tombi lint
+        run: scripts/local-ci/node/node_modules/.bin/tombi lint
 
   markdown-lint:
     name: Markdown Lint
