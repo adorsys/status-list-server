@@ -900,6 +900,8 @@ jobs:
         -f deploy/helm/chart/values-fscert.yaml
         -f deploy/helm/chart/values-datev-staging.yaml
         --set statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers
+      # The hostname values-datev-staging.yaml publishes; the published-surface check probes it.
+      PUBLIC_HOST: statuslist.eudi-adorsys.com
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -942,25 +944,28 @@ jobs:
             exit 1
           fi
 
-      - name: Assert the issuer registry ConfigMap exists
-        # The chart mounts the registry from status-list-server-issuers and nothing
-        # creates it. On a missing ConfigMap the pods would sit in ContainerCreating for
-        # the whole --wait window and then roll back; fail fast instead, before the
-        # release is attempted.
+      - name: Verify hosted deployment prerequisites
         run: |
           set -euo pipefail
-          if ! out=$(kubectl get configmap status-list-server-issuers \
-              -n "${{ env.HELM_NAMESPACE }}" 2>&1); then
-            if grep -qi forbidden <<<"$out"; then
-              echo "::error::Deploy role cannot read configmaps in namespace '${{ env.HELM_NAMESPACE }}' (RBAC). Its EKS access entry and 'statuslist-deployer' binding must cover this namespace."
-            else
-              echo "::error::ConfigMap 'status-list-server-issuers' does not exist in namespace '${{ env.HELM_NAMESPACE }}'."
-              echo "The deployment mounts the issuer trust registry from it, and nothing creates it."
-              echo "Create it before the first release; see docs/deployment-runbook.md, 'Issuer trust registry'."
-            fi
+          if ! kubectl -n kube-system get daemonset aws-node -o json | jq -e '
+              any(.spec.template.spec.containers[]; .name == "aws-eks-nodeagent"
+                and ((.args // []) | index("--enable-network-policy=true") != null))
+              and .status.observedGeneration == .metadata.generation
+              and .status.numberReady == .status.desiredNumberScheduled
+              and .status.updatedNumberScheduled == .status.desiredNumberScheduled
+              and .status.desiredNumberScheduled > 0
+            ' >/dev/null; then
+            echo "::error::EKS VPC CNI network-policy enforcement is disabled, still rolling out, or unreadable. See docs/hosted-sandbox.md."
             exit 1
           fi
-          echo "ConfigMap 'status-list-server-issuers' is present."
+          if ! kubectl -n "$HELM_NAMESPACE" get configmap status-list-server-issuers \
+              -o 'jsonpath={.data.issuers\.yaml}' | yq -o=json '.' | jq -e '
+                any(.admins[]?; .disabled != true and ((.keys // []) | length > 0)
+                  and ((["issuers:read", "issuers:write"] - (.scopes // [])) | length == 0))
+              ' >/dev/null; then
+            echo "::error::The mounted issuer registry is unreadable or lacks an enabled admin with keys and both issuer scopes. See docs/hosted-sandbox.md."
+            exit 1
+          fi
 
       - name: Assert the deployed variant is visible outside this environment
         # The nightly scan only sees the repo-scoped IMAGE_VARIANT. If production overrides it,
@@ -1163,6 +1168,31 @@ jobs:
           await_synced "$PRIMARY_ES" "ExternalSecret $PRIMARY_ES ($NAMESPACE)"
 
           rollback_done=1
+
+      - name: Check the published surface
+        # Through the public edge: admin routes must not exist there, and management
+        # writes must demand a token. A failure leaves the release in place. The wait
+        # covers edge propagation after Recreate. The check runs once, because each run
+        # spends the runner's auth-failure budget.
+        run: |
+          for attempt in $(seq 12); do
+            if status=$(curl --silent --show-error --max-time 10 --output /dev/null \
+                --write-out '%{http_code}' "https://${PUBLIC_HOST}/health/live") &&
+                [ "$status" = 200 ]; then
+              break
+            fi
+            if [ "$attempt" -eq 12 ]; then
+              echo "::error::https://${PUBLIC_HOST}/health/live did not answer 200 after 12 tries, 10 seconds apart."
+              exit 1
+            fi
+            sleep 10
+          done
+          portal_url=$(yq -e -r '.statuslist.env.APP_SERVER__LINKS__PORTAL' \
+            deploy/helm/chart/values-datev-staging.yaml)
+          if ! python3 scripts/check-hosted-sandbox.py "$PUBLIC_HOST" --portal-url "$portal_url"; then
+            echo "::error::$PUBLIC_HOST failed the published-surface check. Follow the cutover recovery steps in docs/hosted-sandbox.md."
+            exit 1
+          fi
 
   record-release-candidate:
     name: Record Validated Release Candidate
