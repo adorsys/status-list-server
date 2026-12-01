@@ -16,6 +16,8 @@ podAnnotations: {}
 # Dedicated cert-manager certificate for token signing, separate from ingress TLS.
 tokenSigningCertificate:
   enabled: false
+  # Use a separate name to stage a signer without rotating a running release.
+  name: statuslist-token-signing
   dnsName: ""
   # cert-manager issuerRef: name is required; kind/group default below. Override them for a
   # non-cluster issuer (e.g. a step-ca / step-issuer or a Vault-backed issuer).
@@ -25,6 +27,8 @@ tokenSigningCertificate:
   # Use the issuer default when empty. Set explicitly for the status-signing PKI.
   duration: ""
   renewBefore: 720h
+  # Empty uses cert-manager's default request usages.
+  usages: []
 
 statuslist:
   enabled: true
@@ -216,7 +220,8 @@ statuslist:
   fallbackSecret:
     enabled: true
     generatedCertificate:
-      # Dev only: GitOps renders without cluster lookup and would regenerate it every sync.
+      # Dev TLS only. Helm-generated leaves lack the EKU required by the fscert signer.
+      # GitOps renders without cluster lookup and would regenerate the leaf every sync.
       enabled: false
       commonName: localhost
       dnsNames:

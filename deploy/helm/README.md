@@ -44,7 +44,7 @@ For production, pin the exact artifact by digest rather than tag. A digest is va
 * `mysql.auth.username`, `mysql.auth.database`, `mysql.service.port`: connection defaults for an external MySQL database after `APP_DATABASE__HOST` is set.
 * `statuslist.image.variant`: selected image variant when no explicit `tag` or `digest` is set (`fscert`, `aws`, `gcp`, `azure`, or `vault`).
 * `statuslist.image.digest`: takes precedence over `statuslist.image.tag` and renders `repository@digest`.
-* `tokenSigningCertificate`: optionally creates a dedicated cert-manager Certificate and Secret for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`; `issuerKind` (default `ClusterIssuer`) and `issuerGroup` (default `cert-manager.io`) make the issuer configurable. `renewBefore` defaults to 30 days. The EKS overlay uses this setting.
+* `tokenSigningCertificate`: optionally creates a dedicated cert-manager Certificate and Secret for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`; `issuerKind` (default `ClusterIssuer`) and `issuerGroup` (default `cert-manager.io`) make the issuer configurable. `duration` sets the requested leaf lifetime and `renewBefore` defaults to 30 days. To stage a replacement for the EKS release, set `name` and the `signing-material` mount's `secretName` to the staged name. Set `enabled=false` if infrastructure owns the Certificate and match the staged request, including any explicit `usages`. See the [deployment runbook](../../docs/deployment-runbook.md).
 
 ## Configure Your Secrets
 
@@ -468,7 +468,7 @@ curl -s http://localhost:8002/health/ready
 
 `/health/ready` (admin listener, port 8002) reflects dependency health (database reachable, certificate material loadable) and is the readiness gate for a release.
 
-For local development with a local cluster, use [`chart/values-local.yaml`](chart/values-local.yaml) and follow the same `helm upgrade --install` flow.
+For local development with a local cluster, follow the [local Helm quick start](../../docs/LOCAL_DEPLOYMENT.md), which supplies the development signing certificate and key.
 
 ## Alerting
 

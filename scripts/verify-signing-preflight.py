@@ -1,14 +1,14 @@
 """Verify staged token-signing material before a Recreate deployment."""
 
-import base64
-import binascii
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import time
 
 _DURATION_UNITS = {
     "h": 3600000000000,
@@ -65,14 +65,13 @@ def run(command, error, data=None):
 
 def get_resource(namespace, kind, name):
     output = run(
-        ["kubectl", "get", kind, name, "-n", namespace, "-o", "json"],
-        f"Could not read the staged signing {kind}",
+        ["kubectl", "get", kind, name, "-n", namespace, "-o", "json", "--request-timeout=10s"],
+        f"Could not read the signing verification {kind}",
     )
     return json.loads(output)
 
 
-def verify(namespace, root, rendered):
-    staged = get_resource(namespace, "certificate", rendered["metadata"]["name"])
+def verify_request(staged, rendered):
     desired_spec = normalized_spec(rendered["spec"])
     staged_spec = normalized_spec(staged["spec"])
     differences = sorted(
@@ -90,13 +89,11 @@ def verify(namespace, root, rendered):
             or conditions.get("Issuing", {}).get("status") == "True"):
         raise ValueError("The staged signing Certificate is not ready for its current request")
 
-    if not root.is_file() or root.stat().st_size == 0:
-        raise ValueError("The approved adorsys status-list root is required before rollout")
-
-    # cert-manager may rotate between reads. Extract both fields from one response.
-    data = get_resource(namespace, "secret", desired_spec["secretName"])["data"]
-    chain = base64.b64decode(data["tls.crt"], validate=True)
-    key = base64.b64decode(data["tls.key"], validate=True)
+def verify_material(root, directory, hostnames):
+    # Resolve the projected Secret's generation once so both reads use the same snapshot.
+    snapshot = (directory / "..data").resolve(strict=True)
+    chain = (snapshot / "tls.crt").read_bytes()
+    key = (snapshot / "tls.key").read_bytes()
     certificates = _CHAIN.fullmatch(chain)
     if certificates is None:
         raise ValueError("The signing Secret must contain the leaf and one intermediate")
@@ -117,14 +114,15 @@ def verify(namespace, root, rendered):
             for entry in san_values.split(",")
             if entry.strip().startswith("DNS:")
         }
-        hostnames = desired_spec["dnsNames"]
         if not hostnames or any(host.lower() not in dns_sans for host in hostnames):
             raise ValueError("The signing leaf DNS SAN does not include the hostname requested by Helm")
 
         eku = run(["openssl", "x509", "-in", leaf, "-noout", "-ext", "extendedKeyUsage"],
                   "Could not read the signing leaf EKU")
-        purposes = eku.decode().partition("\n")[2].split(",")
-        if not _EKU_NAMES.intersection(purpose.strip() for purpose in purposes):
+        purposes = {purpose.strip() for purpose in eku.decode().partition("\n")[2].split(",")}
+        if purposes & {"Any Extended Key Usage", "anyExtendedKeyUsage", "2.5.29.37.0"}:
+            raise ValueError("The staged signing leaf includes anyExtendedKeyUsage")
+        if not _EKU_NAMES.intersection(purposes):
             raise ValueError("The staged signing leaf lacks id-kp-oauthStatusSigning")
         usage = run(["openssl", "x509", "-in", leaf, "-noout", "-ext", "keyUsage"],
                     "Could not read the signing leaf key usage")
@@ -140,10 +138,93 @@ def verify(namespace, root, rendered):
             raise ValueError("The staged tls.key does not match the signing leaf")
 
 
+def verification_job(root, secret_name, hostnames):
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"generateName": "statuslist-signing-preflight-"},
+        "spec": {
+            "activeDeadlineSeconds": 180,
+            "backoffLimit": 0,
+            "ttlSecondsAfterFinished": 300,
+            "template": {"spec": {
+                "automountServiceAccountToken": False,
+                "restartPolicy": "Never",
+                "securityContext": {
+                    "runAsNonRoot": True,
+                    "runAsUser": 65532,
+                    "runAsGroup": 65532,
+                    "fsGroup": 65532,
+                    "seccompProfile": {"type": "RuntimeDefault"},
+                },
+                "containers": [{
+                    "name": "verify",
+                    "image": "docker.io/library/python:3.13-bookworm@sha256:ee1a30c36c5cf43df939eb664489fb167e1bbe07cd884ea694054f6aff4dd9d9",
+                    "command": ["python3", "-I", "-c", Path(__file__).read_text(),
+                                "--verify-material", *hostnames],
+                    "env": [{"name": "SIGNING_ROOT_PEM", "value": root}],
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "readOnlyRootFilesystem": True,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                    "resources": {
+                        "requests": {"cpu": "25m", "memory": "32Mi"},
+                        "limits": {"cpu": "250m", "memory": "64Mi"},
+                    },
+                    "volumeMounts": [
+                        {"name": "signing", "mountPath": "/signing", "readOnly": True},
+                        {"name": "temporary", "mountPath": "/tmp"},
+                    ],
+                }],
+                "volumes": [
+                    {"name": "signing", "secret": {"secretName": secret_name, "defaultMode": 0o440,
+                                                   "items": [{"key": name, "path": name}
+                                                             for name in ("tls.crt", "tls.key")]}},
+                    {"name": "temporary", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}},
+                ],
+            }},
+        },
+    }
+
+
+def verify_in_cluster(namespace, root, rendered):
+    name = rendered["metadata"]["name"]
+    staged = get_resource(namespace, "certificate", name)
+    verify_request(staged, rendered)
+    spec = rendered["spec"]
+    job = verification_job(root, spec["secretName"], spec["dnsNames"])
+    name = run(
+        ["kubectl", "create", "-n", namespace, "-f", "-", "-o", "jsonpath={.metadata.name}",
+         "--request-timeout=10s"],
+        "Could not create the signing verification Job", json.dumps(job).encode(),
+    ).decode().strip()
+    deadline = time.monotonic() + 210
+    while time.monotonic() < deadline:
+        status = get_resource(namespace, "job", name).get("status", {})
+        conditions = {item["type"] for item in status.get("conditions", [])
+                      if item.get("status") == "True"}
+        if "Complete" in conditions:
+            return
+        if conditions & {"Failed", "FailureTarget"}:
+            raise ValueError("Signing verification failed in Job " + name)
+        time.sleep(2)
+    raise ValueError("Signing verification timed out in Job " + name)
+
+
 if __name__ == "__main__":
     try:
-        verify(sys.argv[1], Path(sys.argv[2]), json.load(sys.stdin))
-    except (KeyError, TypeError, json.JSONDecodeError, binascii.Error, OSError):
-        sys.exit("::error::Could not read the staged Certificate request or signing Secret")
+        if sys.argv[1] == "--verify-material":
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "root.pem"
+                root.write_text(os.environ["SIGNING_ROOT_PEM"])
+                verify_material(root, Path("/signing"), sys.argv[2:])
+        else:
+            root = Path(sys.argv[2])
+            if not root.is_file() or root.stat().st_size == 0:
+                raise ValueError("The approved adorsys status-list root is required before rollout")
+            verify_in_cluster(sys.argv[1], root.read_text(), json.load(sys.stdin))
+    except (KeyError, TypeError, OSError):
+        sys.exit("Could not read the staged Certificate request or mounted signing material")
     except ValueError as error:
-        sys.exit(f"::error::{error}")
+        sys.exit(str(error))

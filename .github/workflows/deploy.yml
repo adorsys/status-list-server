@@ -891,7 +891,7 @@ jobs:
       IMAGE_VARIANT: ${{ vars.IMAGE_VARIANT || 'fscert' }}
       SOURCE_REF: ${{ needs.image-source.outputs.source_ref }}
       SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
-      # Use the same values to check the staged issuer and upgrade the release.
+      # Use the same values for preflight and upgrade. Job env values do not expand $CHART_DIR.
       HELM_VALUES_ARGS: |
         -f deploy/helm/chart/values-aws.yaml
         -f deploy/helm/chart/values-production.yaml
@@ -992,15 +992,24 @@ jobs:
       - name: Verify staged token-signing certificate before switching pods
         run: |
           set -euo pipefail
-          NAMESPACE="$HELM_NAMESPACE"
-          kubectl wait certificate/statuslist-token-signing -n "$NAMESPACE" \
-            --for=condition=Ready --timeout=10m
-          helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
-            --namespace "$NAMESPACE" $HELM_VALUES_ARGS \
-            --show-only templates/token-signing-certificate.yaml |
-            kubectl create --dry-run=client -f - -o json |
-            python3 scripts/verify-signing-preflight.py \
-              "$NAMESPACE" docs/trust/adorsys-status-list-root.pem
+          # Render the expected request even when the infrastructure release owns the Certificate.
+          CERTIFICATE=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
+            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS \
+            --set tokenSigningCertificate.enabled=true \
+            --show-only templates/token-signing-certificate.yaml | yq -o=json '.')
+          export SIGNING_SECRET
+          SIGNING_SECRET=$(jq -er '.spec.secretName' <<< "$CERTIFICATE")
+          if ! helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
+            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS \
+            --show-only templates/deployment.yaml | yq -e '
+              .spec.template.spec.volumes[] | select(.name == "signing-material") |
+              .secret.secretName == strenv(SIGNING_SECRET)
+            ' >/dev/null; then
+            echo "::error::The deployment must mount the signing Secret checked by preflight"
+            exit 1
+          fi
+          python3 scripts/verify-signing-preflight.py \
+            "$HELM_NAMESPACE" docs/trust/adorsys-status-list-root.pem <<< "$CERTIFICATE"
 
       - name: Deploy chart
         id: deploy-chart

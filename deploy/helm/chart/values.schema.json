@@ -21,12 +21,14 @@
       "description": "Optional cert-manager Certificate for a dedicated token-signing Secret. Requires the cert-manager CRD and a named issuer.",
       "properties": {
         "enabled": { "type": "boolean" },
+        "name": { "type": "string", "description": "Name of both the Certificate and its signing Secret." },
         "dnsName": { "type": "string" },
         "issuerName": { "type": "string" },
         "issuerKind": { "type": "string", "description": "cert-manager issuerRef.kind. Defaults to ClusterIssuer." },
         "issuerGroup": { "type": "string", "description": "cert-manager issuerRef.group. Defaults to cert-manager.io; override for an external issuer such as a step-issuer." },
         "duration": { "type": "string", "description": "Requested leaf lifetime, such as 1440h (60 days). Empty uses the issuer default." },
-        "renewBefore": { "type": "string", "description": "Renewal lead time, such as 720h (30 days)." }
+        "renewBefore": { "type": "string", "description": "Renewal lead time, such as 720h (30 days)." },
+        "usages": { "type": "array", "items": { "type": "string" }, "description": "Requested key usages. An empty list uses cert-manager defaults." }
       }
     },
     "podAnnotations": {

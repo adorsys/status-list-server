@@ -448,10 +448,10 @@ writing it to the store/mount.
 **Root cause:** Builds without the `acme` feature require the leaf certificate (the first PEM
 block) to list the OID from `APP_SERVER__CERT__EKU`, by default id-kp-oauthStatusSigning
 (`1.3.6.1.5.5.7.3.45`). `anyExtendedKeyUsage` does not count. A certificate from Let's Encrypt
-or from a CA profile without this purpose is rejected. An `.env` file copied from an older
-template can still set `APP_SERVER__CERT__EKU=1,3,6,1,5,5,7,3,30`, which is
-id-kp-bgpsec-router and not a status-signing purpose. A failed reload keeps the previous
-certificate until it expires.
+or from a CA profile without this purpose is rejected. An `APP_SERVER__CERT__EKU` override
+naming another purpose, such as `1,3,6,1,5,5,7,3,30` (id-kp-bgpsec-router), makes the server
+require that purpose instead, so a status-signing leaf is rejected. A failed reload keeps the
+previous certificate until it expires.
 
 **Diagnostics:**
 
