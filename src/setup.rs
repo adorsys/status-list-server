@@ -2366,6 +2366,17 @@ mod general_tests {
             run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
                 .await
                 .expect("retire list");
+
+            let recently_retired_at =
+                time::OffsetDateTime::now_utc().unix_timestamp() - 100 * 24 * 60 * 60;
+            let db = connect_database_pool(&config).await.unwrap();
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {recently_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .unwrap();
+            drop(db);
+
             let too_early = run_list_quota_command(
                 &config,
                 "delete",

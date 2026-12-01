@@ -119,13 +119,14 @@ be dropped while another index led by `issuer` exists.
 Permanently reserves every status-list ID ever published. Existing IDs are
 backfilled by the migration. A row remains after status-list data is deleted,
 so an old Referenced Token cannot resolve to a later list from another issuer.
-It also records the original issuer, latest retirement time, and deletion time.
+It also records the original issuer and, once the list is deleted, its
+retirement and deletion times.
 
 | Column       | Type   | Null | Key | Description                                   |
 | ------------ | ------ | ---- | --- | --------------------------------------------- |
 | `list_id`    | TEXT   | NO   | PK  | Permanently reserved status-list identifier  |
 | `issuer`     | TEXT   | NO   |     | Issuer that first published the ID            |
-| `retired_at` | BIGINT | YES  |     | Retirement timestamp retained for audit       |
+| `retired_at` | BIGINT | YES  |     | Retirement time of the deleted list           |
 | `deleted_at` | BIGINT | YES  |     | Deletion timestamp; null while list exists    |
 
 ### `status_list_history`

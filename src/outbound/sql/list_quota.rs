@@ -355,6 +355,7 @@ async fn lock_status_lists(
     txn: &DatabaseTransaction,
     list_ids: &[String],
 ) -> Result<Vec<(issuers::Model, status_lists::Model)>, ListQuotaError> {
+    // The switch lock serializes this operation with recount and enable when either is running.
     read_switch(txn, Some(LockType::Share)).await?;
     let mut requested = Vec::with_capacity(list_ids.len());
     for list_id in list_ids {
