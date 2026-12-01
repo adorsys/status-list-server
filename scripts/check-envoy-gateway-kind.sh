@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 EG_VERSION="${EG_VERSION:-v1.10.0}"
 KIND_NODE_IMAGE="${KIND_NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40}"
+PORTAL_IMAGE="${PORTAL_IMAGE:-nginx:1.29.5-alpine@sha256:1eff5a5f3fcf8431a0abb7eddf5471fec24e5e1905a2581aeacdb07a4479b92b}"
 CLUSTER="${CLUSTER:-statuslist-edge}"
 IMAGE="${IMAGE:-}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-}"
@@ -190,9 +191,8 @@ kubectl create namespace status-list-portal
 sed -e 's/statuslist.eudi-adorsys.com/statuslist.kind.test/g' \
   -e 's/statuslist-portal.eudi-adorsys.com/portal.kind.test/g' \
   deploy/helm/envoy-gateway-platform.yaml | kubectl apply -f -
-kubectl --namespace status-list-portal run portal-route-check --image="$CURL_IMAGE" \
-  --restart=Never --command -- sh -c \
-  'mkdir -p /tmp/www && echo portal-ready > /tmp/www/index.html && busybox httpd -f -p 8080 -h /tmp/www'
+kubectl --namespace status-list-portal run portal-route-check --image="$PORTAL_IMAGE" \
+  --restart=Never
 kubectl apply -f - <<'YAML'
 apiVersion: v1
 kind: Service
@@ -204,7 +204,7 @@ spec:
     run: portal-route-check
   ports:
     - port: 8080
-      targetPort: 8080
+      targetPort: 80
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -223,7 +223,10 @@ spec:
         - name: portal-route-check
           port: 8080
 YAML
-kubectl --namespace status-list-portal wait pod/portal-route-check --for condition=Ready --timeout 120s
+if ! kubectl --namespace status-list-portal wait pod/portal-route-check --for condition=Ready --timeout 120s; then
+  kubectl --namespace status-list-portal logs pod/portal-route-check || true
+  exit 1
+fi
 until_equals True kubectl --namespace status-list-portal get httproute/portal-route-check \
   -o 'jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}'
 until_equals True kubectl --namespace status-list-portal get httproute/portal-route-check \
@@ -276,7 +279,7 @@ ENVOY_IP=$(kubectl --namespace envoy-gateway-system get service \
 kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/tls.crt"
 portal_body=$(kubectl exec client-c -- curl -fsS --cacert /tmp/gateway-ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/)
-if [ "$portal_body" = portal-ready ]; then
+if [[ "$portal_body" == *"Welcome to nginx!"* ]]; then
   pass "the portal responds over verified HTTPS and the unrelated namespace is rejected"
 else
   fail "portal HTTPS response: $portal_body"
