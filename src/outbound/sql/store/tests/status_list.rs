@@ -233,7 +233,7 @@ async fn test_insert_with_snapshot_reserves_quota_slot_before_insert() {
             .append_query_results::<BTreeMap<String, Value>, Vec<_>, _>(vec![vec![quota_switch(
                 true,
             )]])
-            .append_exec_results([ok.clone(), ok.clone(), ok])
+            .append_exec_results([ok.clone(), ok.clone(), ok.clone(), ok])
             .into_connection(),
     );
     let store = SeaOrmStore::<StatusListRecord>::new(db_conn.clone());
@@ -249,6 +249,16 @@ async fn test_insert_with_snapshot_reserves_quota_slot_before_insert() {
         db_conn.into_transaction_log(),
         [Transaction::many([
             Statement::from_string(DatabaseBackend::Postgres, "BEGIN"),
+            Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                r#"INSERT INTO "status_list_id_registry" ("list_id", "issuer", "retired_at", "deleted_at") VALUES ($1, $2, $3, $4)"#,
+                [
+                    entity.list_id.clone().into(),
+                    entity.issuer.clone().into(),
+                    Value::from(None::<i64>),
+                    Value::from(None::<i64>),
+                ],
+            ),
             read_quota_switch(""),
             Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -313,7 +323,7 @@ async fn test_unenforced_quota_rereads_switch_under_shared_lock_and_still_counts
                 vec![quota_switch(false)],
                 vec![quota_switch(false)],
             ])
-            .append_exec_results([ok.clone(), ok])
+            .append_exec_results([ok.clone(), ok.clone(), ok])
             .into_connection(),
     );
     let store = SeaOrmStore::<StatusListRecord>::new(db_conn.clone());
@@ -327,14 +337,28 @@ async fn test_unenforced_quota_rereads_switch_under_shared_lock_and_still_counts
         panic!("expected one transaction, got {log:?}");
     };
     let statements = transaction.statements();
-    assert_eq!(statements[1], read_quota_switch(""), "{statements:?}");
     assert_eq!(
-        statements[2],
+        statements[1],
+        Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            r#"INSERT INTO "status_list_id_registry" ("list_id", "issuer", "retired_at", "deleted_at") VALUES ($1, $2, $3, $4)"#,
+            [
+                entity.list_id.into(),
+                entity.issuer.into(),
+                Value::from(None::<i64>),
+                Value::from(None::<i64>),
+            ],
+        ),
+        "ID reservation must precede quota reads: {statements:?}"
+    );
+    assert_eq!(statements[2], read_quota_switch(""), "{statements:?}");
+    assert_eq!(
+        statements[3],
         read_quota_switch(" FOR SHARE"),
         "{statements:?}"
     );
     assert_eq!(
-        statements[3],
+        statements[4],
         Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             r#"UPDATE "issuers" SET "list_count" = "list_count" + $1 WHERE "issuers"."issuer" = $2 AND "issuers"."list_count" < $3"#,
