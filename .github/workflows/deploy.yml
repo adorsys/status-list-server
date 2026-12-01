@@ -991,18 +991,20 @@ jobs:
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
-      - name: Prepare edge routing values
-        env:
-          STATUSLIST_GATEWAY_MODE: ${{ vars.STATUSLIST_GATEWAY_MODE || 'nginx' }}
-          STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS: ${{ vars.STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS || '' }}
-          PORTAL_HOSTNAME: ${{ vars.PORTAL_HOSTNAME || '' }}
+      - name: Preflight Gateway API permissions
         run: |
-          python3 scripts/prepare-envoy-deploy-values.py \
-            --mode "$STATUSLIST_GATEWAY_MODE" \
-            --trusted-proxies "$STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS" \
-            --portal-hostname "$PORTAL_HOSTNAME" \
-            --site-values "$RUNNER_TEMP/statuslist-gateway-site-values.yaml" \
-            --github-env "$GITHUB_ENV"
+          set -euo pipefail
+          if helm template "$HELM_RELEASE_NAME" "$CHART_DIR" --namespace "$HELM_NAMESPACE" \
+              $HELM_VALUES_ARGS | grep -Eq '^kind: (HTTPRoute|BackendTrafficPolicy)$'; then
+            for resource in httproutes.gateway.networking.k8s.io backendtrafficpolicies.gateway.envoyproxy.io; do
+              for verb in get list create update patch delete; do
+                if ! kubectl auth can-i "$verb" "$resource" -n "$HELM_NAMESPACE" | grep -qx yes; then
+                  echo "::error::Deploy role cannot $verb $resource in $HELM_NAMESPACE"
+                  exit 1
+                fi
+              done
+            done
+          fi
 
       - name: Prepare token-signing certificate before switching pods
         run: |

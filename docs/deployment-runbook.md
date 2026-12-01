@@ -300,7 +300,7 @@ The subject URI is fixed when a status list is published. Changing
 
 ### Expose the service through Envoy Gateway
 
-Instead of the Ingresses, the chart can render Gateway API routes with Envoy
+Alongside or instead of the Ingresses, the chart can render Gateway API routes with Envoy
 Gateway rate limits. [`deploy/helm/README.md`](../deploy/helm/README.md#gateway-api-mode)
 lists the values, and [architecture](architecture.md#edge-and-server-layers)
 explains how the edge and server limits fit together.
@@ -311,18 +311,13 @@ explains how the edge and server limits fit together.
   of each connection Envoy accepts, and Envoy appends that address to
   `X-Forwarded-For` for the server. The reference ClientTrafficPolicy uses
   `directSourceIP: {}` so the edge keys on the TCP peer, regardless of incoming
-  forwarding headers. Envoy still appends the observed peer to the forwarded
-  chain. The kind check sends five distinct forged forwarding
-  addresses and verifies they still share one edge rate-limit bucket. The
-  datev rollout requires an NLB with instance targets and
-  `externalTrafficPolicy: Local`; wallet-eks-env#86 must verify both on the
-  generated Service and target group. If a load balancer replaces the peer
+  forwarding headers. Envoy removes incoming `X-Forwarded-For` before it
+  appends the observed peer for the server. Forged forwarding headers cannot
+  split either address budget. The reference requires an NLB with instance
+  targets and `externalTrafficPolicy: Local`. If a load balancer replaces the peer
   address, every client behind it shares one bucket at the edge, and nothing
   logs a warning. The
-  server keys them on the load balancer too, unless its address is in
-  `APP_RATE_LIMIT__TRUSTED_PROXIES`, as an internal NLB in the EKS node subnets
-  can be. Then the server skips it and keys on the `X-Forwarded-For` entry the
-  client wrote, so keep such a load balancer out of the trusted range. On AWS:
+  server keys them on the load balancer too. On AWS:
   - An NLB with `ip` targets does not preserve client addresses for TCP or TLS
     by default. Set
     `service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true`
@@ -335,21 +330,22 @@ explains how the edge and server limits fit together.
   - An L7 load balancer or CDN in front, such as an ALB or CloudFront, becomes
     Envoy's peer and passes the client address in `X-Forwarded-For`. This
     reference topology then gives its clients one shared edge bucket. To use
-    forwarded addresses for separate buckets, configure trusted hops or CIDRs
-    in the ClientTrafficPolicy and restrict direct access to Envoy to those
-    proxies. Review the server's trusted-proxy ranges and repeat the forged
-    forwarding-header check for that topology.
+    forwarded addresses for separate buckets, use a separately reviewed
+    ClientTrafficPolicy and restrict direct access to Envoy to those proxies.
+    Do not treat `numTrustedHops: 0` or `1` as safe direct-edge settings in
+    Envoy Gateway v1.10: the zero-hop reference let callers choose their edge
+    buckets, and the documented one-hop setting reads the rightmost XFF entry.
+    Recheck forwarding-header spoofing end to end.
 - **Only Envoy may reach the public and management ports.** Set
   `APP_RATE_LIMIT__TRUSTED_PROXIES` to the Envoy pods' addresses, in practice the
   pod CIDR. Trusting the whole CIDR is safe only because the overlay's
   NetworkPolicy admits the Envoy proxies alone, so the CNI must enforce
   NetworkPolicy. On EKS, turn on network policy in the VPC CNI; pods there take
   addresses from the node subnets, so the trusted range is wider still.
-- **Callers inside the trusted range choose their server-side key.** A pod in
-  that range that calls through Envoy is treated as a proxy: the server skips
-  the address Envoy appended for it and keys on the next `X-Forwarded-For` entry
-  to the left, which the pod wrote itself. Envoy's own limit still keys on the
-  pod's address.
+- **Do not forward a caller-supplied chain.** The VPC CNI assigns ordinary pods
+  addresses in the same node subnets as Envoy. If Envoy forwards their XFF,
+  the server can skip the appended pod address and accept a forged address.
+  The ClientTrafficPolicy removes incoming XFF before Envoy appends the peer.
 - **Turning the NetworkPolicy on closes more than the edge.** It also closes the
   admin port and restricts egress: set `adminIngress` or `prometheusIngress` for
   Prometheus and the portal, `databaseEgress` for an external database and
@@ -365,98 +361,81 @@ explains how the edge and server limits fit together.
   hostname the management route's regular expression is matched before the
   public `/` prefix.
 
-#### Rollout on datev-wallet-cluster
+#### Ownership and prerequisites
 
-The current `statuslist-tls` Certificate in namespace `statuslist` is owned by
-its nginx Ingress. The Envoy Gateway reference uses a separate Certificate in
-`envoy-gateway-system`, issued by the existing `letsencrypt-prod` ClusterIssuer.
-The cluster's external-dns watches Services and Ingresses, not HTTPRoutes, and
-uses `upsert-only`. Update the Route 53 records explicitly during cutover.
+The cluster provisioning project owns the Envoy Gateway controller, Gateway API
+CRDs, `envoy-gateway-system` namespace and deployer RBAC. This repository owns
+its application-specific `GatewayClass`, `EnvoyProxy`, `Gateway`,
+`ClientTrafficPolicy` and the Certificate in that namespace. Apply
+[`envoy-gateway-certificate.yaml`](../deploy/helm/envoy-gateway-certificate.yaml)
+and [`envoy-gateway-platform.yaml`](../deploy/helm/envoy-gateway-platform.yaml)
+only after the controller and CRDs are ready. The certificate lists the server
+and portal hostnames explicitly. To issue it before DNS cutover, configure the
+issuer to solve both names with DNS-01 or provide another verified issuance
+path; the portal's HTTP-01 challenge cannot rely on a hostname that has not
+yet been routed to its solver.
+Inspect the pinned chart with
+`helm show chart oci://docker.io/envoyproxy/gateway-helm --version v1.10.0`
+when reviewing the cluster installation.
 
-1. Complete [wallet-eks-env#86](https://github.com/ADORSYS-GIS/wallet-eks-env/issues/86)
-   through the cluster's Terraform project. Review its plan and apply the pinned
-   Envoy Gateway release, compatible CRDs, and namespace there. Do not also
-   install the same release manually with Helm: Terraform must remain its owner.
-   Confirm the controller is available before applying platform resources.
-   Inspect the pinned chart before applying the Terraform plan with
-   `helm show chart oci://docker.io/envoyproxy/gateway-helm --version v1.10.0`.
-   If #86 assigns the Certificate and Gateway resources to this repository,
-   apply them in this order; otherwise use their Terraform-managed equivalents:
+The reference NLB uses instance targets and `externalTrafficPolicy: Local` to
+preserve the caller's TCP address. Verify the generated Service and actual target
+group before routing traffic. The deployment identity needs `get`, `list`,
+`create`, `update`, `patch` and `delete` for `HTTPRoute` and
+`BackendTrafficPolicy` in the application namespace; the deploy workflow
+checks these permissions before it changes the release.
 
-   ```bash
-   kubectl wait deployment/envoy-gateway -n envoy-gateway-system \
-     --for=condition=Available --timeout=5m
-   kubectl apply -f deploy/helm/envoy-gateway-certificate.yaml
-   kubectl wait certificate/statuslist-tls -n envoy-gateway-system \
-     --for=condition=Ready --timeout=10m
-   kubectl apply -f deploy/helm/envoy-gateway-platform.yaml
-   ```
+Production values live in the repository. The deploy workflow reads one
+`HELM_VALUES_ARGS` list for certificate preflight and the Helm upgrade. Add
+`values-envoy-gateway.yaml` to that list in a reviewed change to enable the
+routes. It disables the nginx Ingresses by default; set
+`statuslist.ingress.enabled=true` in the same reviewed values list when both
+edges must serve during a handoff. The DATEV overlay already supplies the node
+subnets used by both nginx and Envoy pods as trusted proxy ranges. Because all
+pods share those subnets with the VPC CNI, do not assume the range can be
+narrowed just by removing nginx. The NetworkPolicy must admit only the edge
+pods to the server ports, and Envoy removes caller-supplied `X-Forwarded-For`
+before it appends the observed peer.
 
-   Confirm the generated Envoy Service's NLB target mode and detected client
-   addresses. `externalTrafficPolicy: Local` preserves the client address with
-   instance targets. For IP targets, configure client-IP preservation or PROXY
-   protocol as described above. Only global rate-limit rules need a separate
-   Redis service.
+#### DNS cutover and verification
 
-2. Record the Envoy proxy pod addresses, the nginx NLB DNS target, the Envoy NLB
-   DNS target, and the existing Route 53 record TTL. Check the EKS node subnet
-   CIDRs that cover the proxy pods and test NetworkPolicy enforcement. Set
-   the production environment variable `STATUSLIST_GATEWAY_TRUSTED_PROXY_CIDRS`
-   to the verified comma-separated CIDRs. During overlap, it must cover both
-   nginx and Envoy proxy pods; after cutover, narrow it to Envoy alone.
-   `values-envoy-gateway.yaml` intentionally clears the chart setting, and the
-   deploy workflow generates a site values file containing this input last.
+The nginx Ingress is an ExternalDNS source even when its hostname annotation is
+removed: its rule still names the host. Set
+`statuslist.ingress.externalDnsEnabled=false` in a reviewed release while the
+Ingress remains, and verify ExternalDNS no longer claims the record. This
+renders `ingress-hostname-source: annotation-only` without a hostname
+annotation. Check that no other Service or Ingress claims either hostname.
+Only then let the designated DNS writer change the authoritative records.
+ExternalDNS uses `upsert-only` here, which still permits it to overwrite a
+manual change when an old source remains.
 
-3. Apply the Helm values in this order: AWS, production, filesystem certificate,
-   datev environment, Envoy Gateway, overlap, then the site values file. The
-   overlap overlay keeps both nginx Ingresses and Envoy routes and admits both
-   proxy pod sets on the public and management ports. Preserve the hosted
-   profile, admin and monitoring rules from the datev overlay. Check the
-   rendered Ingresses, HTTPRoutes, BackendTrafficPolicies, NetworkPolicy, and
-   deployment environment before upgrading `statuslist`. Set production
-   `STATUSLIST_GATEWAY_MODE=overlap` for this phase. The deploy job defaults to
-   `nginx` and uses the same generated values list for certificate preflight and
-   Helm upgrade. The mode accepts only `nginx`, `overlap`, and `envoy`; Gateway
-   modes fail before deployment when the CIDR input is missing or invalid.
-   Once the portal is published, set the production `PORTAL_HOSTNAME` variable
-   to its DNS name, initially `statuslist-portal.eudi-adorsys.com`. The same
-   final site values file then sets `APP_SERVER__LINKS__PORTAL` to its HTTPS
-   URL. Leave the variable unset until the portal is reachable.
+Before changing DNS, pin probes to the Envoy load balancer using each real
+hostname, for example:
 
-4. Wait for the Gateway listener and both server HTTPRoutes to be accepted and
-   their references to resolve. With DNS still pointing to nginx, test the
-   Envoy load balancer directly using each final hostname:
+```bash
+curl --connect-to "statuslist.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
+  https://statuslist.eudi-adorsys.com/health/live
+curl --connect-to "statuslist-portal.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
+  https://statuslist-portal.eudi-adorsys.com/
+```
 
-   ```bash
-   curl --connect-to "statuslist.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
-     https://statuslist.eudi-adorsys.com/health/live
-   curl --connect-to "${PORTAL_HOSTNAME}:443:${ENVOY_LB_HOST}:443" \
-     "https://${PORTAL_HOSTNAME}/"
-   ```
+Verify valid TLS, accepted routes and resolved backends for both applications.
+From two external networks, exhaust the intended application address budget on
+one and verify the other still succeeds. Check every server pod's logs over
+that window for unexpected `ignoring X-Forwarded-For` warnings. The edge and
+application limits must both be exercised; a healthy nginx path must not mask
+an Envoy failure. Repeat after the old Ingress is removed, and inspect the
+authoritative DNS records after reconciliation and for the old record TTL.
 
-   Set `ENVOY_LB_HOST` to the generated Envoy Service's external DNS name and
-   `PORTAL_HOSTNAME` to the deployed portal hostname. Verify certificate
-   coverage, public and management routing, and distinct detected addresses
-   from two external networks. Check server logs on every pod for unexpected
-   `ignoring X-Forwarded-For` warnings. Test that unrelated pods cannot connect
-   directly to the application ports.
+The reference Gateway exposes HTTPS on port 443 only. It does not retain nginx's
+port 80 redirect. Add and verify an HTTP redirect listener before cutover if
+clients require that behavior; otherwise communicate the HTTPS-only change.
 
-5. Update the Route 53 records for both hostnames to the Envoy load balancer
-   and verify the targets from outside the cluster. Keep the nginx Ingresses
-   until the old DNS TTL has expired and traffic on that path has drained. Then
-   set `STATUSLIST_GATEWAY_MODE=envoy`, narrow the trusted CIDRs to Envoy pods,
-   and deploy again to remove the nginx Ingresses and nginx NetworkPolicy peers.
-   Confirm the portal and server still pass the two-network checks.
-
-6. For a cap across Envoy replicas, deploy Redis for the rate-limit service and
-   set `statuslist.gateway.rateLimit.global.enabled=true`. The global rules
-   begin in shadow mode. Check both policies after the upgrade before setting
-   `statuslist.gateway.rateLimit.global.shadowMode=false`.
-
-To roll back after DNS cutover, set `STATUSLIST_GATEWAY_MODE=overlap` with the
-tested combined CIDRs, verify nginx still serves the current application, and
-move the Route 53 records back to the recorded nginx NLB target. Check public
-reads and TLS from outside the cluster.
+Rollback the server hostname to its verified nginx target independently. Keep
+the portal hostname on Envoy unless a separate nginx portal route and TLS
+certificate have been deployed and tested. Restore DNS ownership to nginx only
+after the record points at the intended target, then verify both applications
+through their respective edges.
 
 #### Verify the cap across two Envoy replicas
 

@@ -1627,17 +1627,17 @@ fn hosted_edge_requires_forwarded_keying_and_edge_only_policy_peers() {
         (
             "--set",
             "statuslist.networkPolicy.ingress=null",
-            "hosted NetworkPolicy requires statuslist.networkPolicy.ingress",
+            "hosted NetworkPolicy requires public edge peers",
         ),
         (
             "--set",
             "statuslist.networkPolicy.managementIngress=null",
-            "hosted NetworkPolicy requires statuslist.networkPolicy.managementIngress",
+            "hosted NetworkPolicy requires management edge peers",
         ),
         (
             "--set-json",
             "statuslist.networkPolicy.ingress=[{}]",
-            "every statuslist.networkPolicy.ingress peer to name a podSelector",
+            "every edge peer to name a podSelector",
         ),
         (
             "--set-json",
@@ -1647,7 +1647,7 @@ fn hosted_edge_requires_forwarded_keying_and_edge_only_policy_peers() {
         (
             "--set-json",
             r#"statuslist.networkPolicy.managementIngress=[{"ports":[]}]"#,
-            "every statuslist.networkPolicy.managementIngress peer to name a podSelector",
+            "every edge peer to name a podSelector",
         ),
     ] {
         let Some(output) = render_helm_failure(&[
@@ -1749,45 +1749,81 @@ fn gateway_mode_off_renders_no_gateway_api_resources() {
 }
 
 #[test]
-fn gateway_mode_renders_routes_and_policies_instead_of_ingresses() {
+fn ingress_dns_handoff_keeps_routes_without_claiming_the_hostname() {
+    let Some(rendered) = render_helm(&[
+        "--set",
+        "statuslist.ingress.management.enabled=true",
+        "--set",
+        "statuslist.ingress.externalDnsEnabled=false",
+        "--set-string",
+        "statuslist.ingress.externalDnsHostname=statuslist.example.com",
+    ]) else {
+        return;
+    };
+    let documents = helm_documents(&rendered);
+    for ingress in of_kind(&documents, "Ingress") {
+        let annotations = &ingress["metadata"]["annotations"];
+        assert_eq!(
+            annotations["external-dns.alpha.kubernetes.io/ingress-hostname-source"],
+            "annotation-only"
+        );
+        assert!(
+            annotations
+                .get("external-dns.alpha.kubernetes.io/hostname")
+                .is_none()
+        );
+        assert_eq!(
+            ingress["spec"]["rules"][0]["host"],
+            "statuslist.example.com"
+        );
+    }
+}
+
+#[test]
+fn gateway_mode_renders_routes_and_ingresses_independently() {
     for (management, routes) in [("true", 2), ("false", 1)] {
-        let Some(documents) = render_gateway(&[
-            "--set",
-            "statuslist.ingress.enabled=true",
-            "--set",
-            &format!("statuslist.ingress.management.enabled={management}"),
-        ]) else {
-            return;
-        };
-        assert!(of_kind(&documents, "Ingress").is_empty());
-        let route_names: Vec<&str> = of_kind(&documents, "HTTPRoute")
-            .iter()
-            .map(|route| route["metadata"]["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(route_names.len(), routes);
-        for route in of_kind(&documents, "HTTPRoute") {
+        for ingress_enabled in ["true", "false"] {
+            let Some(documents) = render_gateway(&[
+                "--set",
+                &format!("statuslist.ingress.enabled={ingress_enabled}"),
+                "--set",
+                &format!("statuslist.ingress.management.enabled={management}"),
+            ]) else {
+                return;
+            };
             assert_eq!(
-                route["spec"]["parentRefs"],
-                serde_json::json!([{
-                    "name": "statuslist",
-                    "namespace": "envoy-gateway-system",
-                    "sectionName": "https"
-                }])
+                of_kind(&documents, "Ingress").len(),
+                if ingress_enabled == "true" { routes } else { 0 }
             );
-        }
-        let policies = of_kind(&documents, "BackendTrafficPolicy");
-        assert_eq!(policies.len(), routes);
-        for policy in policies {
-            let name = policy["metadata"]["name"].as_str().unwrap();
-            assert!(route_names.contains(&name), "{name}");
-            assert_eq!(
-                policy["spec"]["targetRefs"],
-                serde_json::json!([{
-                    "group": "gateway.networking.k8s.io",
-                    "kind": "HTTPRoute",
-                    "name": name
-                }])
-            );
+            let route_names: Vec<&str> = of_kind(&documents, "HTTPRoute")
+                .iter()
+                .map(|route| route["metadata"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(route_names.len(), routes);
+            for route in of_kind(&documents, "HTTPRoute") {
+                assert_eq!(
+                    route["spec"]["parentRefs"],
+                    serde_json::json!([{
+                        "name": "statuslist",
+                        "namespace": "envoy-gateway-system",
+                        "sectionName": "https"
+                    }])
+                );
+            }
+            let policies = of_kind(&documents, "BackendTrafficPolicy");
+            assert_eq!(policies.len(), routes);
+            for policy in policies {
+                let name = policy["metadata"]["name"].as_str().unwrap();
+                assert!(route_names.contains(&name), "{name}");
+                assert_eq!(
+                    policy["spec"]["targetRefs"],
+                    serde_json::json!([{
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "name": name
+                    }])
+                );
+            }
         }
     }
 }
@@ -2118,6 +2154,60 @@ fn envoy_gateway_overlay_admits_only_envoy_pods() {
 }
 
 #[test]
+fn enabled_edges_combine_only_their_public_and_management_peers() {
+    let base = [
+        "-f",
+        "deploy/helm/chart/values-aws.yaml",
+        "-f",
+        "deploy/helm/chart/values-production.yaml",
+        "-f",
+        "deploy/helm/chart/values-fscert.yaml",
+        "-f",
+        "deploy/helm/chart/values-datev-staging.yaml",
+    ];
+    let Some(nginx_render) = render_helm(&base) else {
+        return;
+    };
+    let mut gateway_args = base.to_vec();
+    gateway_args.extend(["-f", "deploy/helm/chart/values-envoy-gateway.yaml"]);
+    let gateway_render = render_helm(&gateway_args).unwrap();
+    let mut overlap_args = gateway_args.clone();
+    overlap_args.extend(["--set", "statuslist.ingress.enabled=true"]);
+    let overlap_render = render_helm(&overlap_args).unwrap();
+
+    let policy = |render: &str| {
+        let docs = helm_documents(render);
+        of_kind(&docs, "NetworkPolicy")[0]["spec"].clone()
+    };
+    let nginx = policy(&nginx_render);
+    let gateway = policy(&gateway_render);
+    let overlap = policy(&overlap_render);
+    for index in [0, 1] {
+        let nginx_peers = nginx["ingress"][index]["from"].as_array().unwrap();
+        let gateway_peers = gateway["ingress"][index]["from"].as_array().unwrap();
+        let overlap_peers = overlap["ingress"][index]["from"].as_array().unwrap();
+        assert_eq!(
+            overlap_peers,
+            &nginx_peers
+                .iter()
+                .chain(gateway_peers)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(overlap["ingress"][2], nginx["ingress"][2]);
+    assert_eq!(overlap["egress"], nginx["egress"]);
+    assert_eq!(
+        of_kind(&helm_documents(&overlap_render), "Ingress").len(),
+        2
+    );
+    assert_eq!(
+        of_kind(&helm_documents(&overlap_render), "HTTPRoute").len(),
+        2
+    );
+}
+
+#[test]
 fn envoy_gateway_overlay_restores_the_permissive_defaults_over_production() {
     let permissive = |args: &[&str]| {
         render_helm(args).map(|rendered| {
@@ -2435,6 +2525,36 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         .find(|listener| listener["name"] == parent["sectionName"])
         .unwrap();
     assert_eq!(listener["protocol"], "HTTPS");
+    assert_eq!(listener["hostname"], "statuslist.eudi-adorsys.com");
+    assert_eq!(
+        listener["allowedRoutes"]["namespaces"]["selector"]["matchLabels"]["kubernetes.io/metadata.name"],
+        "statuslist"
+    );
+    let portal_listener = gateway["spec"]["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listener| listener["name"] == "portal-https")
+        .unwrap();
+    assert_eq!(
+        portal_listener["hostname"],
+        "statuslist-portal.eudi-adorsys.com"
+    );
+    assert_eq!(
+        portal_listener["allowedRoutes"]["namespaces"]["selector"]["matchLabels"]["kubernetes.io/metadata.name"],
+        "status-list-portal"
+    );
+    let certificate: serde_json::Value = serde_saphyr::from_str(include_str!(
+        "../deploy/helm/envoy-gateway-certificate.yaml"
+    ))
+    .unwrap();
+    assert_eq!(
+        certificate["spec"]["dnsNames"],
+        serde_json::json!([
+            "statuslist.eudi-adorsys.com",
+            "statuslist-portal.eudi-adorsys.com"
+        ])
+    );
     assert_eq!(
         gateway["spec"]["gatewayClassName"],
         class["metadata"]["name"]
@@ -2464,8 +2584,12 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         client["spec"]["clientIPDetection"],
         serde_json::json!({ "directSourceIP": {} })
     );
+    assert_eq!(
+        client["spec"]["headers"]["earlyRequestHeaders"]["remove"],
+        serde_json::json!(["X-Forwarded-For"])
+    );
 
-    for peers in ["ingress", "managementIngress"] {
+    for peers in ["gatewayIngress", "gatewayManagementIngress"] {
         let peer = &overlay["statuslist"]["networkPolicy"][peers][0];
         assert_eq!(
             peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],

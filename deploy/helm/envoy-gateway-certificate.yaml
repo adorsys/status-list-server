@@ -8,7 +8,8 @@ metadata:
 spec:
   secretName: statuslist-tls
   dnsNames:
-    - "*.eudi-adorsys.com"
+    - statuslist.eudi-adorsys.com
+    - statuslist-portal.eudi-adorsys.com
   issuerRef:
     name: letsencrypt-prod
     kind: ClusterIssuer

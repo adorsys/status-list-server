@@ -33,6 +33,7 @@ spec:
   gatewayClassName: statuslist
   listeners:
     - name: https
+      hostname: statuslist.eudi-adorsys.com
       protocol: HTTPS
       port: 443
       tls:
@@ -44,12 +45,22 @@ spec:
         namespaces:
           from: Selector
           selector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values:
-                  - statuslist
-                  - status-list-portal
+            matchLabels:
+              kubernetes.io/metadata.name: statuslist
+    - name: portal-https
+      hostname: statuslist-portal.eudi-adorsys.com
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: statuslist-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: status-list-portal
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
@@ -64,3 +75,8 @@ spec:
   clientIPDetection:
     # The reference NLB preserves the TCP source address; incoming XFF is untrusted.
     directSourceIP: {}
+  headers:
+    # The server trusts Envoy's appended peer, so discard any caller-supplied chain.
+    earlyRequestHeaders:
+      remove:
+        - X-Forwarded-For

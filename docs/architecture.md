@@ -270,7 +270,8 @@ in front of the server. Each layer limits what it can identify:
   through a rate limit service backed by Redis, and let requests pass when that
   service cannot answer. No route leads to the admin listener.
 - **Server.** The tiers above stay as a safety net. Behind Envoy they key on the
-  address Envoy appends to `X-Forwarded-For`, which needs
+  address Envoy appends to `X-Forwarded-For` after removing the caller's
+  forwarding header, which needs
   `rate_limit.client_ip_source=rightmost_x_forwarded_for` and
   `rate_limit.trusted_proxies` covering the Envoy pods. Only the server can
   apply an issuer's budget, because only the server verifies the issuer.
