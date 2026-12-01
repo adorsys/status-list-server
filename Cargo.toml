@@ -14,22 +14,22 @@ memory = []
 redis = ["dep:redis"]
 redis-tests = ["redis"]
 history = ["dep:sea-orm", "dep:sea-orm-migration"]
-postgres = ["history", "sea-orm?/sqlx-postgres", "sea-orm-migration?/sqlx-postgres"]
-sqlite = ["history", "sea-orm?/sqlx-sqlite", "sea-orm-migration?/sqlx-sqlite"]
-mysql = ["history", "sea-orm?/sqlx-mysql", "sea-orm-migration?/sqlx-mysql"]
+postgres = ["history", "sea-orm-migration?/sqlx-postgres", "sea-orm?/sqlx-postgres"]
+sqlite = ["history", "sea-orm-migration?/sqlx-sqlite", "sea-orm?/sqlx-sqlite"]
+mysql = ["history", "sea-orm-migration?/sqlx-mysql", "sea-orm?/sqlx-mysql"]
 vault = ["acme"]
-gcp = ["acme", "dep:google-cloud-auth", "dep:google-cloud-secretmanager-v1"]
+gcp = ["dep:google-cloud-auth", "dep:google-cloud-secretmanager-v1", "acme"]
 azure = [
-  "acme",
   "dep:azure_core",
   "dep:azure_identity",
   "dep:azure_security_keyvault_secrets",
+  "acme",
 ]
 aws = [
-  "acme",
   "dep:aws-config",
   "dep:aws-sdk-route53",
   "dep:aws-sdk-secretsmanager",
+  "acme",
 ]
 acme = ["dep:instant-acme", "dep:public-suffix", "dep:rcgen", "dep:webpki-roots"]
 # Opt-in gate for the Postgres container test. `--all-features` enables it in CI.
@@ -191,14 +191,19 @@ optional = true
 
 [dependencies.redis]
 version = "1.7"
-features = ["tokio-rustls-comp", "connection-manager"]
+features = ["connection-manager", "tokio-rustls-comp"]
 optional = true
 
 [dev-dependencies]
 rcgen = { version = "0.14", features = ["pem"] }
 wiremock = "0.6"
-sea-orm = { version = "2.0", default-features = false, features = ["macros", "runtime-tokio-rustls", "with-json", "mock"] }
 tempfile = "3"
+
+[dev-dependencies.sea-orm]
+version = "2.0"
+default-features = false
+features = ["macros", "mock", "runtime-tokio-rustls", "with-json"]
+
 [dev-dependencies.testcontainers-modules]
 version = "0.15"
 features = ["hashicorp_vault", "http_wait", "mysql", "postgres"]
