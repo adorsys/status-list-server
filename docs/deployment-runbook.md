@@ -378,10 +378,12 @@ Inspect the pinned chart with
 `helm show chart oci://docker.io/envoyproxy/gateway-helm --version v1.10.0`
 when reviewing the cluster installation.
 
-The reference NLB uses instance targets and `externalTrafficPolicy: Local` to
-preserve the caller's TCP address. Verify the generated Service and actual target
-group before routing traffic. The deployment identity needs `get`, `list`,
-`create`, `update`, `patch` and `delete` for `HTTPRoute` and
+The reference EnvoyProxy requests an internet-facing NLB with instance targets,
+`externalTrafficPolicy: Local`, two proxy replicas on separate nodes and a
+one-pod disruption budget. The cluster must have a compatible AWS Load Balancer
+Controller and two schedulable nodes before applying it. Verify the generated
+Service and actual target group before routing traffic. The deployment identity
+needs `get`, `list`, `watch`, `create`, `update`, `patch` and `delete` for `HTTPRoute` and
 `BackendTrafficPolicy` in the application namespace; the deploy workflow
 checks these permissions before it changes the release.
 
@@ -400,11 +402,12 @@ before it appends the observed peer.
 #### DNS cutover and verification
 
 The nginx Ingress is an ExternalDNS source even when its hostname annotation is
-removed: its rule still names the host. Set
-`statuslist.ingress.externalDnsEnabled=false` in a reviewed release while the
+removed: its rule and TLS specification still name hosts, including the chart's
+wildcard TLS host. Set `statuslist.ingress.externalDnsEnabled=false` in a reviewed release while the
 Ingress remains, and verify ExternalDNS no longer claims the record. This
 renders `ingress-hostname-source: annotation-only` without a hostname
-annotation. Check that no other Service or Ingress claims either hostname.
+annotation. Check that no other Service or Ingress claims either hostname or
+the wildcard, and inspect the authoritative wildcard record.
 Only then let the designated DNS writer change the authoritative records.
 ExternalDNS uses `upsert-only` here, which still permits it to overwrite a
 manual change when an old source remains.
@@ -430,9 +433,15 @@ authoritative DNS records after reconciliation and for the old record TTL.
 The reference Gateway exposes HTTPS on port 443 only. It does not retain nginx's
 port 80 redirect. Add and verify an HTTP redirect listener before cutover if
 clients require that behavior; otherwise communicate the HTTPS-only change.
+The Gateway retains nginx's `Strict-Transport-Security: max-age=15724800;
+includeSubDomains` response header for both hostnames.
 
-Rollback the server hostname to its verified nginx target independently. Keep
-the portal hostname on Envoy unless a separate nginx portal route and TLS
+Keep the Ingress with `externalDnsEnabled=false` through the rollback window.
+Rollback the server hostname to its verified nginx target independently while
+that Ingress remains. Once removed, restoring it requires a reviewed release
+and promotion through the tag-only deploy workflow. Never delete a hostname's
+own record to roll back: the wildcard can make it resolve to nginx without a
+matching route or certificate. Keep the portal hostname on Envoy unless a separate nginx portal route and TLS
 certificate have been deployed and tested. Restore DNS ownership to nginx only
 after the record points at the intended target, then verify both applications
 through their respective edges.

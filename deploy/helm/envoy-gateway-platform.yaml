@@ -20,9 +20,26 @@ spec:
   provider:
     type: Kubernetes
     kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: statuslist
+                  gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
+      envoyPDB:
+        minAvailable: 1
       envoyService:
         # Keeps the client address; Cluster would rewrite it to a node address.
         externalTrafficPolicy: Local
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: external
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -80,3 +97,7 @@ spec:
     earlyRequestHeaders:
       remove:
         - X-Forwarded-For
+    lateResponseHeaders:
+      set:
+        - name: Strict-Transport-Security
+          value: max-age=15724800; includeSubDomains

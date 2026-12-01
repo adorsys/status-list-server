@@ -121,9 +121,14 @@ spoofed_server_requests() {
 set -eu
 host=$1 ip=$2
 for i in $(seq 11); do
-  curl -sk -o /dev/null -w '%{http_code}\n' --resolve "$host:443:$ip" \
+  code=$(curl -sk -o /tmp/server-spoof-response -w '%{http_code}' --resolve "$host:443:$ip" \
     -H 'Authorization: Bearer not-a-jwt' -H "X-Forwarded-For: 198.18.0.$i" \
-    "https://$host/api/v1/credentials"
+    "https://$host/api/v1/credentials")
+  if [ "$code" = 429 ] && grep -q 'Too many failed authentications from this address' /tmp/server-spoof-response; then
+    printf '429-server\n'
+  else
+    printf '%s\n' "$code"
+  fi
   sleep 0.2
 done
 SH
@@ -168,7 +173,16 @@ status_list_requests() {
     END { print sum + 0 }'
 }
 
-kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+cat > "$WORK/kind.yaml" <<'YAML'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+YAML
+kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" --config "$WORK/kind.yaml" \
+  --kubeconfig "$KUBECONFIG" --wait 120s
 
 if [ -z "$IMAGE" ]; then
   IMAGE=status-list-server:kind-check
@@ -263,6 +277,14 @@ helm install "$RELEASE" deploy/helm/chart --namespace "$NAMESPACE" \
 
 kubectl --namespace envoy-gateway-system wait deployment --for condition=Available --timeout 180s \
   --selector gateway.envoyproxy.io/owning-gateway-name=statuslist
+proxy_nodes=$(kubectl --namespace envoy-gateway-system get pod \
+  --selector gateway.envoyproxy.io/owning-gateway-name=statuslist \
+  -o 'jsonpath={range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u | wc -l | tr -d ' ')
+if [ "$proxy_nodes" -eq 2 ]; then
+  pass "two Envoy proxies run on separate nodes"
+else
+  fail "Envoy proxies run on $proxy_nodes distinct nodes instead of two"
+fi
 for route in "$NAME-route" "$NAME-management-route"; do
   until_equals True kubectl --namespace "$NAMESPACE" get "httproute/$route" \
     -o 'jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}'
@@ -279,10 +301,16 @@ ENVOY_IP=$(kubectl --namespace envoy-gateway-system get service \
 kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/tls.crt"
 portal_body=$(kubectl exec client-c -- curl -fsS --cacert /tmp/gateway-ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/)
-if [[ "$portal_body" == *"Welcome to nginx!"* ]]; then
-  pass "the portal responds over verified HTTPS and the unrelated namespace is rejected"
+portal_headers=$(kubectl exec client-c -- curl -fsSI --cacert /tmp/gateway-ca.crt \
+  --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/ | tr -d '\r')
+server_headers=$(kubectl exec client-c -- curl -fsS -D - -o /dev/null --cacert /tmp/gateway-ca.crt \
+  --resolve "$HOST:443:$ENVOY_IP" "https://$HOST/" | tr -d '\r')
+if [[ "$portal_body" == *"Welcome to nginx!"* ]] &&
+  printf '%s\n' "$portal_headers" | grep -qi '^strict-transport-security: max-age=15724800; includeSubDomains$' &&
+  printf '%s\n' "$server_headers" | grep -qi '^strict-transport-security: max-age=15724800; includeSubDomains$'; then
+  pass "both hostnames retain HSTS over verified HTTPS and the unrelated namespace is rejected"
 else
-  fail "portal HTTPS response: $portal_body"
+  fail "HTTPS response or HSTS header: $portal_body $portal_headers $server_headers"
 fi
 until_equals 200 status_of client-a /
 until_equals 401 status_of client-a /api/v1/credentials
@@ -359,7 +387,7 @@ fi
 
 printf '== forged forwarding headers cannot split the server bucket\n'
 server_codes=$(spoofed_server_requests client-d)
-server_limited=$(printf '%s\n' "$server_codes" | grep -c '^429$' || true)
+server_limited=$(printf '%s\n' "$server_codes" | grep -c '^429-server$' || true)
 server_unauthorized=$(printf '%s\n' "$server_codes" | grep -c '^401$' || true)
 if [ "$server_limited" -gt 0 ] && [ "$((server_limited + server_unauthorized))" -eq 11 ]; then
   pass "the server limited forged requests from one peer ($server_limited of 11 rejected)"

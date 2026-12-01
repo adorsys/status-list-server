@@ -2555,6 +2555,18 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
             "statuslist-portal.eudi-adorsys.com"
         ])
     );
+    for listener in [listener, portal_listener] {
+        let certificate_ref = &listener["tls"]["certificateRefs"][0];
+        assert_eq!(certificate_ref["name"], certificate["spec"]["secretName"]);
+        assert!(
+            certificate_ref["namespace"].is_null()
+                || certificate_ref["namespace"] == gateway["metadata"]["namespace"]
+        );
+    }
+    assert_eq!(
+        certificate["metadata"]["namespace"],
+        gateway["metadata"]["namespace"]
+    );
     assert_eq!(
         gateway["spec"]["gatewayClassName"],
         class["metadata"]["name"]
@@ -2572,6 +2584,30 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         proxy["spec"]["provider"]["kubernetes"]["envoyService"]["externalTrafficPolicy"],
         "Local"
     );
+    let kubernetes = &proxy["spec"]["provider"]["kubernetes"];
+    assert_eq!(kubernetes["envoyDeployment"]["replicas"], 2);
+    assert_eq!(kubernetes["envoyPDB"]["minAvailable"], 1);
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][0]["topologyKey"],
+        "kubernetes.io/hostname"
+    );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][0]["whenUnsatisfiable"],
+        "DoNotSchedule"
+    );
+    let annotations = &kubernetes["envoyService"]["annotations"];
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-type"],
+        "external"
+    );
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"],
+        "instance"
+    );
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"],
+        "internet-facing"
+    );
     assert_eq!(
         client["spec"]["targetRefs"],
         serde_json::json!([{
@@ -2587,6 +2623,13 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
     assert_eq!(
         client["spec"]["headers"]["earlyRequestHeaders"]["remove"],
         serde_json::json!(["X-Forwarded-For"])
+    );
+    assert_eq!(
+        client["spec"]["headers"]["lateResponseHeaders"]["set"][0],
+        serde_json::json!({
+            "name": "Strict-Transport-Security",
+            "value": "max-age=15724800; includeSubDomains"
+        })
     );
 
     for peers in ["gatewayIngress", "gatewayManagementIngress"] {
