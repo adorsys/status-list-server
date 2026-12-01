@@ -114,6 +114,20 @@ own, because on Postgres `DROP INDEX` blocks reads of `status_lists` while it
 waits for its lock. On MySQL it backs `fk_status_lists_issuer`, so it can only
 be dropped while another index led by `issuer` exists.
 
+### `status_list_id_registry`
+
+Permanently reserves every status-list ID ever published. Existing IDs are
+backfilled by the migration. A row remains after status-list data is deleted,
+so an old Referenced Token cannot resolve to a later list from another issuer.
+It also records the original issuer, latest retirement time, and deletion time.
+
+| Column       | Type   | Null | Key | Description                                   |
+| ------------ | ------ | ---- | --- | --------------------------------------------- |
+| `list_id`    | TEXT   | NO   | PK  | Permanently reserved status-list identifier  |
+| `issuer`     | TEXT   | NO   |     | Issuer that first published the ID            |
+| `retired_at` | BIGINT | YES  |     | Retirement timestamp retained for audit       |
+| `deleted_at` | BIGINT | YES  |     | Deletion timestamp; null while list exists    |
+
 ### `status_list_history`
 
 Stores historical status list snapshots for time-travel queries.

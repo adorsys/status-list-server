@@ -11,7 +11,7 @@ use sea_orm::{
 
 use super::hosted::PORTAL_SOURCE;
 use super::migrations::RECOUNT_LIST_COUNT_SQL;
-use super::models::{issuers, status_list_history, status_lists};
+use super::models::{issuers, status_list_history, status_list_id_registry, status_lists};
 use super::store::begin_read_committed;
 use crate::domain::models::tier::{IssuerTier, Tiers};
 use crate::utils::metrics::record_list_quota_enforced;
@@ -128,6 +128,16 @@ pub async fn delete_retired(
             .filter(status_list_history::Column::ListId.eq(&list_id))
             .exec(&txn)
             .await?;
+        let tombstone = status_list_id_registry::Entity::update_many()
+            .col_expr(status_list_id_registry::Column::DeletedAt, Expr::value(now))
+            .filter(status_list_id_registry::Column::ListId.eq(&list_id))
+            .filter(status_list_id_registry::Column::Issuer.eq(&issuer))
+            .filter(status_list_id_registry::Column::DeletedAt.is_null())
+            .exec(&txn)
+            .await?;
+        if tombstone.rows_affected != 1 {
+            return Err(ListQuotaError::ListNotFound(list_id));
+        }
         let result = status_lists::Entity::delete_by_id(&list_id)
             .exec(&txn)
             .await?;
@@ -404,17 +414,24 @@ async fn set_retired_one(
         });
     }
     let active_count = count + if retired { -1 } else { 1 };
+    let retired_at = retired.then(|| time::OffsetDateTime::now_utc().unix_timestamp());
     let updated = status_lists::Entity::update_many()
-        .col_expr(
-            status_lists::Column::RetiredAt,
-            Expr::value(retired.then(|| time::OffsetDateTime::now_utc().unix_timestamp())),
-        )
+        .col_expr(status_lists::Column::RetiredAt, Expr::value(retired_at))
         .filter(status_lists::Column::ListId.eq(list_id))
         .exec(txn)
         .await?;
     if updated.rows_affected != 1 {
         return Err(ListQuotaError::ListNotFound(list_id.to_owned()));
     }
+    status_list_id_registry::Entity::update_many()
+        .col_expr(
+            status_list_id_registry::Column::RetiredAt,
+            Expr::value(retired_at),
+        )
+        .filter(status_list_id_registry::Column::ListId.eq(list_id))
+        .filter(status_list_id_registry::Column::DeletedAt.is_null())
+        .exec(txn)
+        .await?;
     issuers::Entity::update_many()
         .col_expr(issuers::Column::ListCount, Expr::value(active_count))
         .filter(issuers::Column::Issuer.eq(issuer))

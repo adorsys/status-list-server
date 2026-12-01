@@ -2005,6 +2005,37 @@ mod general_tests {
         domain::models::credential::{AggregationId, Credential, CredentialError},
         test_utils::test_app_state,
     };
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+    #[tokio::test]
+    async fn list_quota_delete_requires_confirmation_only_for_delete() {
+        let config = AppConfig::load_from_overrides(&[
+            ("APP_DATABASE__BACKEND", "memory"),
+            ("APP_DATABASE__URL", "memory:"),
+        ])
+        .unwrap();
+        let id = "list-id".to_string();
+        let missing_confirmation =
+            run_list_quota_command(&config, "delete", std::slice::from_ref(&id))
+                .await
+                .unwrap_err();
+        assert!(missing_confirmation.to_string().contains("usage:"));
+
+        let wrong_action = run_list_quota_command(
+            &config,
+            "retire",
+            &[id.clone(), "--confirm-no-live-tokens".into()],
+        )
+        .await
+        .unwrap_err();
+        assert!(wrong_action.to_string().contains("usage:"));
+
+        let confirmed =
+            run_list_quota_command(&config, "delete", &[id, "--confirm-no-live-tokens".into()])
+                .await
+                .unwrap_err();
+        assert!(confirmed.to_string().contains("SQL backends"));
+    }
     use std::collections::HashSet;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
