@@ -56,7 +56,7 @@ def normalized_spec(spec):
 def run(command, error, data=None):
     result = subprocess.run(
         command, input=data, stdin=subprocess.DEVNULL if data is None else None,
-        capture_output=True, check=False,
+        capture_output=True, check=False, start_new_session=data is not None,
     )
     if result.returncode:
         raise ValueError(error)
@@ -133,7 +133,8 @@ def verify(namespace, root, rendered):
 
         leaf_public_key = run(["openssl", "x509", "-in", leaf, "-noout", "-pubkey"],
                               "Could not read the signing leaf public key")
-        secret_public_key = run(["openssl", "pkey", "-passin", "pass:", "-pubout"],
+        # Keys are piped without a controlling terminal so encrypted keys cannot prompt.
+        secret_public_key = run(["openssl", "pkey", "-inform", "PEM", "-pubout"],
                                 "The staged tls.key is not a readable private key", key)
         if leaf_public_key != secret_public_key:
             raise ValueError("The staged tls.key does not match the signing leaf")

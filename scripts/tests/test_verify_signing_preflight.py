@@ -29,6 +29,8 @@ class SigningPreflightTest(unittest.TestCase):
         for name in ("root", "intermediate", "leaf", "wrong-host"):
             openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-out", f"{name}.key")
+        openssl("pkcs8", "-topk8", "-in", "leaf.key", "-out", "encrypted.key",
+                "-passout", "pass:fixture")
         openssl("req", "-new", "-x509", "-key", "root.key", "-subj", "/CN=Root", "-days", "30",
                 "-addext", "basicConstraints=critical,CA:TRUE", "-out", "root.pem")
         for name in ("intermediate", "leaf", "wrong-host"):
@@ -135,3 +137,8 @@ class SigningPreflightTest(unittest.TestCase):
         result = self.run_preflight(expected_reads=0)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not ready for its current request", result.stderr)
+
+    def test_encrypted_private_key_is_rejected(self):
+        result = self.run_preflight(key="encrypted")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tls.key is not a readable private key", result.stderr)
