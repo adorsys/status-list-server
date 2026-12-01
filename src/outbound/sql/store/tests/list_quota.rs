@@ -296,16 +296,6 @@ async fn assert_delete_retired_requires_retention_and_keeps_tombstone(
         .into();
     list.retired_at = Set(Some(retired_at));
     list.update(&*db).await.unwrap();
-    let mut registry: status_list_id_registry::ActiveModel =
-        status_list_id_registry::Entity::find_by_id("first")
-            .one(&*db)
-            .await
-            .unwrap()
-            .unwrap()
-            .into();
-    registry.retired_at = Set(Some(retired_at));
-    registry.update(&*db).await.unwrap();
-
     let allocation: status_list_allocations::ActiveModel = status_list_allocations::ActiveModel {
         list_id: Set("first".into()),
         idx: Set(7),
@@ -393,6 +383,62 @@ on_every_backend!(assert_delete_retired_requires_retention_and_keeps_tombstone:
     test_sqlite_delete_retired_requires_retention_and_keeps_tombstone,
     test_mysql_delete_retired_requires_retention_and_keeps_tombstone,
     test_postgres_delete_retired_requires_retention_and_keeps_tombstone);
+
+async fn assert_delete_retired_backfills_missing_registry(
+    db: Arc<DatabaseConnection>,
+    _backend: &str,
+) {
+    use crate::outbound::sql::models::{status_list_id_registry, status_lists};
+    use sea_orm::EntityTrait;
+
+    seed_retirement_lists(&db).await;
+    list_quota::set_retired(
+        &db,
+        &["third".into()],
+        true,
+        &retirement_tiers(2, 2),
+        &standard_registry(),
+    )
+    .await
+    .unwrap();
+    let row = status_lists::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    let retired_at = row.retired_at.unwrap();
+
+    assert!(
+        status_list_id_registry::Entity::find_by_id("third")
+            .one(&*db)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old-pod list must not have a registry row before deletion"
+    );
+    list_quota::delete_retired(
+        &db,
+        &["third".into()],
+        retired_at + list_quota::MIN_RETIRED_RETENTION_SECS,
+        0,
+    )
+    .await
+    .unwrap();
+
+    let tombstone = status_list_id_registry::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.issuer, "issuer");
+    assert_eq!(tombstone.retired_at, Some(retired_at));
+    assert!(tombstone.deleted_at.is_some());
+}
+
+on_every_backend!(assert_delete_retired_backfills_missing_registry:
+    test_sqlite_delete_retired_backfills_missing_registry,
+    test_mysql_delete_retired_backfills_missing_registry,
+    test_postgres_delete_retired_backfills_missing_registry);
 
 async fn assert_unretire_obeys_quota(db: Arc<DatabaseConnection>, backend: &str) {
     seed_retirement_lists(&db).await;

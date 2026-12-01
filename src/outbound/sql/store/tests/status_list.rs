@@ -22,6 +22,10 @@ use database::{
     assert_registry_issuer_can_publish_first_list,
     assert_sql_allocations_are_distinct_and_rollback_exhausted,
 };
+#[cfg(any(feature = "sqlite", feature = "mysql", feature = "postgres-tests"))]
+use database::{
+    assert_status_list_id_registry_migration_backfills, status_list_id_registry_migration_index,
+};
 
 use super::fixtures;
 #[cfg(feature = "sqlite")]
@@ -1143,6 +1147,36 @@ async fn test_postgres_list_count_migration_backfills_existing_rows() {
         let test_db = postgres_helpers::postgres_connection_migrated(Some(steps)).await;
         assert_list_count_migration_backfills(&test_db.db, column_already_added, "Postgres").await;
     }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn test_sqlite_status_list_id_registry_migration_backfills_existing_rows() {
+    let db = fixtures::sqlite_connection_migrated(Some(
+        status_list_id_registry_migration_index() as u32
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&db, "SQLite").await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_status_list_id_registry_migration_backfills_existing_rows() {
+    let test_db = mysql_helpers::MysqlTestDb::start_migrated(Some(
+        status_list_id_registry_migration_index() as u32,
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&test_db.connection().await, "MySQL").await;
+}
+
+#[cfg(feature = "postgres-tests")]
+#[tokio::test]
+async fn test_postgres_status_list_id_registry_migration_backfills_existing_rows() {
+    let test_db = postgres_helpers::postgres_connection_migrated(Some(
+        status_list_id_registry_migration_index() as u32,
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&test_db.db, "Postgres").await;
 }
 
 #[cfg(feature = "sqlite")]

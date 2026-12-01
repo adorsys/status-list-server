@@ -322,11 +322,12 @@ pub const LIST_QUOTA_USAGE: &str =
   disable  stop enforcing the quota
   retire   stop writes and aggregation for each list; free its quota slot
   unretire restore writes and aggregation for each list if quota allows
-  delete   permanently delete retired lists after 90 days; requires explicit token-safety confirmation
+  delete   permanently delete retired lists whose retention period has passed;
+           requires --confirm-no-live-tokens
 
 For retire or unretire, pass IDs directly, `-` for newline-delimited stdin,
-or `--ids-file <path>` for newline-delimited IDs from a file. Delete accepts
-direct IDs only and requires `--confirm-no-live-tokens` after the IDs.";
+or `--ids-file <path>` for newline-delimited IDs from a file. Delete takes
+IDs directly, together with `--confirm-no-live-tokens`.";
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2006,36 +2007,6 @@ mod general_tests {
         test_utils::test_app_state,
     };
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
-    #[tokio::test]
-    async fn list_quota_delete_requires_confirmation_only_for_delete() {
-        let config = AppConfig::load_from_overrides(&[
-            ("APP_DATABASE__BACKEND", "memory"),
-            ("APP_DATABASE__URL", "memory:"),
-        ])
-        .unwrap();
-        let id = "list-id".to_string();
-        let missing_confirmation =
-            run_list_quota_command(&config, "delete", std::slice::from_ref(&id))
-                .await
-                .unwrap_err();
-        assert!(missing_confirmation.to_string().contains("usage:"));
-
-        let wrong_action = run_list_quota_command(
-            &config,
-            "retire",
-            &[id.clone(), "--confirm-no-live-tokens".into()],
-        )
-        .await
-        .unwrap_err();
-        assert!(wrong_action.to_string().contains("usage:"));
-
-        let confirmed =
-            run_list_quota_command(&config, "delete", &[id, "--confirm-no-live-tokens".into()])
-                .await
-                .unwrap_err();
-        assert!(confirmed.to_string().contains("SQL backends"));
-    }
     use std::collections::HashSet;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2342,6 +2313,115 @@ mod general_tests {
 
         if let Err(ref e) = build_state(&config).await {
             panic!("build_state failed under default configuration: {e:?}");
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod list_quota_cli_tests {
+        use super::*;
+        use crate::outbound::sql::{status_list_id_registry, status_lists};
+        use crate::test_utils::{publish_list, register_issuer};
+        use sea_orm::{ConnectionTrait, EntityTrait};
+
+        fn database_file() -> (std::path::PathBuf, String) {
+            let dir = std::env::temp_dir().join(format!("status-list-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let url = format!("sqlite://{}?mode=rwc", dir.join("status-list.db").display());
+            (dir, url)
+        }
+
+        #[tokio::test]
+        async fn list_quota_delete_checks_confirmation_retention_and_configured_window() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let startable = Startable::new().await;
+            let (dir, database) = database_file();
+            let snapshot_retention_secs = 180 * 24 * 60 * 60;
+            let config = startable.config(&[
+                ("APP_DATABASE__BACKEND", "sqlite"),
+                ("APP_DATABASE__URL", &database),
+                (
+                    "APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS",
+                    &snapshot_retention_secs.to_string(),
+                ),
+            ]);
+            let state = build_state(&config).await.expect("start with SQLite");
+            register_issuer(&state.service, "issuer").await;
+            let list_id = uuid::Uuid::new_v4().to_string();
+            publish_list(&state.service, "issuer", &list_id).await;
+
+            let missing_confirmation =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id))
+                    .await
+                    .unwrap_err();
+            assert!(missing_confirmation.to_string().contains("usage:"));
+            let confirmation_on_retire = run_list_quota_command(
+                &config,
+                "retire",
+                &["--confirm-no-live-tokens".into(), list_id.clone()],
+            )
+            .await
+            .unwrap_err();
+            assert!(confirmation_on_retire.to_string().contains("usage:"));
+
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
+                .await
+                .expect("retire list");
+            let too_early = run_list_quota_command(
+                &config,
+                "delete",
+                &["--confirm-no-live-tokens".into(), list_id.clone()],
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                too_early.contains("deletion is allowed after"),
+                "{too_early}"
+            );
+            assert!(
+                too_early.contains('T'),
+                "timestamps should be RFC 3339: {too_early}"
+            );
+            assert!(
+                too_early.contains('Z'),
+                "timestamps should use UTC RFC 3339: {too_early}"
+            );
+
+            let db = connect_database_pool(&config).await.unwrap();
+            let eligible_retired_at = time::OffsetDateTime::now_utc().unix_timestamp()
+                - snapshot_retention_secs as i64
+                - 1;
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {eligible_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .unwrap();
+            let output = run_list_quota_command(
+                &config,
+                "delete",
+                &[list_id.clone(), "--confirm-no-live-tokens".into()],
+            )
+            .await
+            .expect("delete after configured retention");
+            assert!(output.contains(&list_id));
+            assert!(
+                status_lists::Entity::find_by_id(&list_id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                status_list_id_registry::Entity::find_by_id(&list_id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .deleted_at
+                    .is_some()
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 

@@ -826,13 +826,12 @@ retires it. The server cannot verify token expiry. Retirement keeps the list URI
 `unretire` reverses an early retirement, but fails when it would exceed the configured quota.
 These operator commands apply to SQL backends; the memory backend has no durable retirement state.
 
-Physical deletion is explicit and irreversible. The server cannot determine whether an issuer's
-Referenced Tokens still point to a list, so the operator must verify that none remain and pass
-`--confirm-no-live-tokens`. A retired list cannot be deleted until at least 90 days after its recorded
-`retired_at`, or longer when `snapshot_retention_secs` is configured above 90 days. The 90 day
-period is a cooling-off window chosen to match the default snapshot-retention window; it is not a
-claim about token lifetimes. The issuer's confirmation that no live Referenced Tokens point to the
-list remains required because the server cannot determine their expiry.
+Physical deletion is explicit and irreversible. The server cannot know whether an issuer's
+Referenced Tokens still point to a list, so the operator must confirm with the issuer that none
+remain and pass `--confirm-no-live-tokens`. A list can be deleted no earlier than 90 days after its
+recorded `retired_at`, or `snapshot_retention_secs` after it when that is longer. The 90 days leave
+time to notice a mistaken retirement and unretire the list; the longer bound preserves the configured
+`?time=` history window. Neither bound is a claim about token lifetimes.
 
 Deletion removes the list, its allocations, and every historical snapshot. A durable ID registry
 keeps the list ID reserved permanently and records its issuer, retirement time, and deletion time.
@@ -843,10 +842,11 @@ deletion job.
 
 If a list is deleted in error, do not restore a production backup over the live database. That can
 lose later revocations and allocations; see [the backup recovery warning](deployment-runbook.md#restoring-a-backup-taken-before-the-upgrade)
-and open recovery issue [#633](https://github.com/adorsys/status-list-server/issues/633). Restore
-the backup to an isolated database and recover only the affected list's `status_lists`,
-`status_list_allocations`, and `status_list_history` rows. Preserve its ID registry row and clear
-`deleted_at` only as part of a reviewed recovery that restores the list as retired.
+and [#633](https://github.com/adorsys/status-list-server/issues/633). Restore a backup taken after
+the list was retired to an isolated database: a retired list takes no writes, so that backup holds
+its final statuses and allocations. Copy back the list's `status_lists` row with its `retired_at`,
+then its `status_list_allocations` and `status_list_history` rows, and set `deleted_at` back to null
+on its `status_list_id_registry` row. The list returns as retired and does not change issuer quota.
 
 ### Upgrading to the list quota
 
