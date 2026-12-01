@@ -19,7 +19,6 @@ const MAX_SLEEP: Duration = Duration::from_secs(60);
 pub(crate) struct CronSchedule(Cron);
 
 impl CronSchedule {
-    /// Parses a cron expression with seconds first and an optional year.
     pub(crate) fn parse(expression: &str) -> Result<Self, CronError> {
         CronParser::builder()
             .seconds(Seconds::Required)
@@ -31,7 +30,7 @@ impl CronSchedule {
             .map(Self)
     }
 
-    /// Returns the first fire time strictly after `after`, if there is one.
+    /// Strictly after `after`, so a fire time never repeats.
     pub(crate) fn next_after(&self, after: OffsetDateTime) -> Option<OffsetDateTime> {
         let start = Timestamp::from_second(after.unix_timestamp())
             .ok()?
@@ -41,7 +40,7 @@ impl CronSchedule {
     }
 }
 
-/// Runs `job` at each fire time without overlap; fire times missed in a suspend become one run.
+/// Runs never overlap, and fire times missed during a suspend become one run.
 pub(crate) fn spawn<F, Fut>(
     name: &'static str,
     schedule: CronSchedule,

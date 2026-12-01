@@ -1577,6 +1577,11 @@ fn advertised_aggregation_uri(
     Ok(uri)
 }
 
+/// Starts the background task that deletes expired historical snapshots.
+///
+/// # Errors
+///
+/// Fails if snapshots are enabled and `cron_schedule` is invalid.
 pub async fn setup_snapshot_cleanup_scheduler(
     app_state: AppState,
     cron_schedule: &str,

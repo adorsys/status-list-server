@@ -759,6 +759,11 @@ impl CertificateData {
     }
 }
 
+/// Starts the background task that renews the certificate when it is due.
+///
+/// # Errors
+///
+/// Fails with [`CertError::Cron`] if `cron_schedule` is invalid.
 pub async fn setup_cert_renewal_scheduler(
     cert_manager: Arc<CertManager>,
     cron_schedule: &str,
