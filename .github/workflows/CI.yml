@@ -469,10 +469,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Taplo
-        uses: tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf # v1.11.3
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Tombi
+        run: |
+          set -euo pipefail
+          version=1.11.3
+          package="tombi-cli-${version}-x86_64-unknown-linux-musl"
+          download_dir=$(mktemp -d)
+          trap 'rm -rf -- "$download_dir"' EXIT
+          cd "$download_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output tombi.tar.gz "https://github.com/tombi-toml/tombi/releases/download/v${version}/${package}.tar.gz"
+          printf '%s  %s\n' '36672279d05f093455f01fa5a2799a8cc2162a9195cbbb23f0f8d1107d0de497' tombi.tar.gz |
+            sha256sum --check
+          tar -xzf tombi.tar.gz -- "${package}/tombi"
+          mkdir -p "$RUNNER_TEMP/tombi-bin"
+          install -m 0755 "${package}/tombi" "$RUNNER_TEMP/tombi-bin/tombi"
+          printf '%s\n' "$RUNNER_TEMP/tombi-bin" >> "$GITHUB_PATH"
 
       - name: Validate TOML files
         run: tombi lint
