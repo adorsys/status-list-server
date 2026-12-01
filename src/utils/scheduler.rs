@@ -23,7 +23,7 @@ impl CronSchedule {
         CronParser::builder()
             .seconds(Seconds::Required)
             .dom_and_dow(true)
-            // Keeps the `0/10` and `/10` step forms that croner 3 accepted.
+            // Keeps the `0/10` step form that croner 3 accepted.
             .sloppy_ranges(true)
             .build()
             .parse(expression)
