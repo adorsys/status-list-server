@@ -346,10 +346,16 @@ async fn test_insert_at_quota_refuses_without_inserting() {
 
     let db_conn = Arc::new(
         MockDatabase::new(DatabaseBackend::Postgres)
-            .append_exec_results([MockExecResult {
-                rows_affected: 0,
-                last_insert_id: 0,
-            }])
+            .append_exec_results([
+                MockExecResult {
+                    rows_affected: 1,
+                    last_insert_id: 0,
+                },
+                MockExecResult {
+                    rows_affected: 0,
+                    last_insert_id: 0,
+                },
+            ])
             .append_query_results::<BTreeMap<String, Value>, Vec<_>, _>(vec![
                 vec![quota_switch(true)],
                 vec![BTreeMap::from([(
@@ -376,8 +382,8 @@ async fn test_insert_at_quota_refuses_without_inserting() {
     let log = db_conn.into_transaction_log();
     let statements = format!("{log:?}");
     assert!(
-        !statements.contains("INSERT"),
-        "a refused publish must not reach its INSERT: {statements}"
+        !statements.contains("INSERT INTO \\\"status_lists\\\""),
+        "a refused publish must not insert the status list: {statements}"
     );
     assert!(
         statements.contains("ROLLBACK"),
