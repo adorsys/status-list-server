@@ -469,11 +469,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Tombi
-        run: npm ci --prefix scripts/local-ci/node --ignore-scripts --no-audit --no-fund
+      - name: Install Taplo
+        uses: tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf # v1.11.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Validate TOML files
-        run: scripts/local-ci/node/node_modules/.bin/tombi lint
+        run: tombi lint
 
   markdown-lint:
     name: Markdown Lint
