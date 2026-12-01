@@ -45,11 +45,14 @@ and advances the version, none of which can be cleanly undone.
   on `develop`; review and merge it before promoting. The version must be newer
   than the latest final tag or the RC workflow refuses to create a candidate.
 - [ ] Check the Datev-installed chart version and `fscert` image reference with
-  its deployment operator. Record the confirmation date and non-secret evidence
-  in [issue #780](https://github.com/adorsys/status-list-server/issues/780),
-  and ensure `DATEV_BASELINE_TAG` names that installed final release. The issue
-  assignee updates the repository variable after each Datev rollout; a missing
-  or invalid tag fails the Datev upgrade job and blocks RC promotion.
+  its deployment operator. The release maintainer records the confirmation
+  date, non-secret evidence, and owner in the evidence table below, then sets
+  `DATEV_BASELINE_TAG` to the matching supported final release. Update it after
+  each Datev rollout; a missing, invalid, or unsupported tag fails the Datev
+  upgrade job and blocks RC promotion. If the chart and image do not correspond
+  to one final tag, record the mismatch and extend the baseline test to model
+  the installed pair before cutting an RC. See [issue #780](https://github.com/adorsys/status-list-server/issues/780)
+  for the original requirement.
 - [ ] Confirm `stage` will contain the current `main` history before the RC is
   tagged; the `stage` to `main` gate rejects a candidate that omits it.
 - [ ] Agree on the deployment window, validation owner, rollback decision
@@ -97,8 +100,6 @@ the files onto the branch. For each such pull request:
    creates the `Release candidate v<version>-rc.<N>` prerelease, which records
    the run, commit, and pinned image reference. Then run the
    [smoke checks](#smoke-checks) against that digest.
-   When Datev runs the latest final release, its upgrade job records that the
-   latest-final job already covers the same baseline.
 4. Do not change `stage` after the candidate you intend to promote. Every push
    to `stage` tags a new RC, and the final commit must have the same file tree
    as the highest-numbered RC; any difference, documentation included, fails
@@ -197,6 +198,7 @@ candidate's run, commit, and image reference; link it instead of copying them.
 | `develop` to `stage` PR, gate run, and stage commit | |
 | RC tag, tagging run, and RC prerelease record | |
 | RC deploy run, approval, and both direct-upgrade results | |
+| Datev baseline tag, chart/image evidence, confirmation date, and owner | |
 | RC deployed Helm revision and smoke-check results | |
 | `stage` to `main` PR, gate run, and merge commit | |
 | Release approval, final tag, and final deploy run | |

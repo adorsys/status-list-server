@@ -186,22 +186,15 @@ The normal promotion path is:
    failure that recurs blocks the release until its cause is fixed. If the
    candidate's run failed there for a one-off reason, re-run that job; once
    the run concludes `success`, the candidate can be promoted without cutting
-   a new one. After final image tags are promoted, **Final Release Baseline
-   Preflight** installs that final chart and image in kind, seeds the same
-   fixture, and upgrades to the same pinned chart and image. It neither
-   promotes another image nor deploys to EKS. A failure is visible in the final
+   a new one. After final image tags are promoted, the [release validation
+   checklist](docs/release-validation.md) records the **Final Release Baseline
+   Preflight** result. It uses disposable kind infrastructure and does not
+   promote another image or deploy to EKS. A failure is visible in the final
    release run and must be fixed before the next RC.
 
-The assignee of [the Datev baseline issue](https://github.com/adorsys/status-list-server/issues/780)
-owns keeping `DATEV_BASELINE_TAG` current. Before each RC, obtain Datev's
-installed Helm chart version and `fscert` image reference from its deployment
-operator, record the non-secret evidence and confirmation date in that issue,
-then set the repository variable to their matching final tag. Update the
-variable after each Datev rollout. The release maintainer checks that record
-and variable before tagging an RC. The EKS staging overlay and the latest
-GitHub release do not establish what Datev has installed. If Datev's chart and
-image do not correspond to one final tag, record the mismatch and extend the
-baseline test to model the installed pair before cutting an RC.
+The Datev baseline procedure and evidence owner are defined in the [release
+validation checklist](docs/release-validation.md). The EKS staging overlay and
+the latest GitHub release do not establish what Datev has installed.
 
 RC and final releases therefore use the same semantic version and changelog.
 The final `v<version>` tag is created only from `main`.

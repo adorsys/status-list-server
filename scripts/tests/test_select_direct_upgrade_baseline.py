@@ -26,16 +26,16 @@ class SelectDirectUpgradeBaselineTest(unittest.TestCase):
         self.assertEqual(datev.returncode, 0, datev.stderr)
         self.assertEqual(datev.stdout, "tag=v1.2.0\nskip=false\n")
 
-    def test_matching_datev_release_skips_duplicate_upgrade(self) -> None:
+    def test_matching_datev_release_still_runs_with_private_values(self) -> None:
         result = self.select("datev", "v1.3.0", "v1.3.0")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "tag=v1.3.0\nskip=true\n")
+        self.assertEqual(result.stdout, "tag=v1.3.0\nskip=false\n")
 
     def test_missing_or_unreleased_datev_baseline_fails_closed(self) -> None:
         latest = self.select("latest-final", "v1.3.0", "")
         self.assertEqual(latest.returncode, 0, latest.stderr)
         self.assertEqual(latest.stdout, "tag=v1.3.0\nskip=false\n")
-        for tag in ("", "v1.3.0-rc.1", "v1.4.0", "v01.2.0"):
+        for tag in ("", "v1.3.0-rc.1", "v1.4.0", "v01.2.0", "v1.1.2"):
             with self.subTest(tag=tag):
                 result = self.select("datev", "v1.3.0", tag)
                 self.assertNotEqual(result.returncode, 0)

@@ -291,11 +291,14 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertIn("scripts/select-latest-final.sh", selection["run"])
         self.assertIn("scripts/select-direct-upgrade-baseline.sh", selection["run"])
         self.assertEqual(selection["env"]["DATEV_BASELINE_TAG"], "${{ vars.DATEV_BASELINE_TAG }}")
-        self.assertEqual(direct["strategy"]["matrix"]["baseline"], ["latest-final", "datev"])
+        matrix = direct["strategy"]["matrix"]["include"]
+        self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "datev"])
+        self.assertEqual(matrix[0]["candidate_values"], "scripts/direct-upgrade-candidate-values.yaml")
+        self.assertEqual(matrix[1]["candidate_values"], "scripts/direct-upgrade-datev-candidate-values.yaml")
 
         checkout = steps["Checkout selected baseline release"]
         self.assertEqual(checkout["with"]["ref"], "refs/tags/${{ steps.previous.outputs.tag }}")
-        self.assertEqual(checkout["if"], "steps.previous.outputs.skip != 'true'")
+        self.assertNotIn("if", checkout)
 
     @unittest.skipIf(shutil.which("bash") is None, "bash is required")
     def test_direct_upgrade_command_passes_unmodified_arguments(self) -> None:
@@ -310,7 +313,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
                 (pathlib.Path(directory) / name).write_text(value + "\n", encoding="utf-8")
             result = subprocess.run(
                 ["bash", "-c", 'bash() { printf "<%s>\\n" "$@"; }\n' + command],
-                env={"RUNNER_TEMP": directory, "CHART_DIR": "deploy/helm/chart", "IMAGE_BASE": "ghcr.io/acme/status-list-server"},
+                env={"RUNNER_TEMP": directory, "CHART_DIR": "deploy/helm/chart", "CANDIDATE_VALUES": "scripts/direct-upgrade-candidate-values.yaml", "IMAGE_BASE": "ghcr.io/acme/status-list-server"},
                 capture_output=True,
                 text=True,
                 check=False,
@@ -322,6 +325,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
                 "<scripts/test-direct-upgrade.sh>",
                 "<previous-release/helm/chart>",
                 "<deploy/helm/chart>",
+                "<scripts/direct-upgrade-candidate-values.yaml>",
                 "<sha256:previous>",
                 "<sha256:candidate>",
                 "<ghcr.io/acme/status-list-server>",
@@ -336,6 +340,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertFalse(values["statuslist"]["fallbackSecret"]["generatedCertificate"]["enabled"])
         self.assertTrue((root / "test_data/certs/dev.key").read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----"))
         script = (root / "scripts/test-direct-upgrade.sh").read_text(encoding="utf-8")
+        self.assertIn("<candidate-values>", script)
         self.assertNotIn("values-local.yaml", script)
         self.assertIn("statuslist.strategy.type=Recreate", script)
         self.assertIn("/spec/strategy", script)
@@ -343,6 +348,8 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertIn("issuerRegistry", candidate["statuslist"])
         self.assertEqual(candidate["statuslist"]["env"]["APP_SERVER__PROFILE"], "hosted")
         self.assertTrue(str(candidate["statuslist"]["env"]["APP_ADMIN_AUTH__AUDIENCES"]).strip())
+        datev = yaml.safe_load((root / "scripts/direct-upgrade-datev-candidate-values.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(datev["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
         self.assertNotIn("issuerRegistry", values["statuslist"])
         self.assertNotIn("image", values["postgres"])
         self.assertIn("/api/v1/status-lists/upgrade-fixture-list", script)
@@ -361,7 +368,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         resolved = steps["Resolve verified final image"]
         self.assertIn('scripts/resolve-previous-image.sh "$GITHUB_REF_NAME"', resolved["run"])
         preflight = steps["Preflight the final chart, image and fixture"]
-        self.assertIn('"$CHART_DIR" "$CHART_DIR" "$FINAL_DIGEST" "$FINAL_DIGEST"', preflight["run"])
+        self.assertIn('"$CHART_DIR" "$CHART_DIR" scripts/direct-upgrade-candidate-values.yaml "$FINAL_DIGEST" "$FINAL_DIGEST"', preflight["run"])
 
     def test_upgrade_jobs_need_no_cloud_deployment_credentials(self) -> None:
         for name in ("direct-upgrade", "final-baseline-preflight"):

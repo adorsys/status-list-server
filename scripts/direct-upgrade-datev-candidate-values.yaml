@@ -1,0 +1,9 @@
+# Operator additions required by the Datev private production profile.
+statuslist:
+  issuerRegistry:
+    path: /etc/status-list-server/issuers.yaml
+    volume:
+      configMap:
+        name: direct-upgrade-issuers
+  env:
+    APP_SERVER__PROFILE: private

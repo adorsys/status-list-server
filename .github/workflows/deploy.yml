@@ -603,7 +603,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline: [latest-final, datev]
+        include:
+          - baseline: latest-final
+            candidate_values: scripts/direct-upgrade-candidate-values.yaml
+          - baseline: datev
+            candidate_values: scripts/direct-upgrade-datev-candidate-values.yaml
     permissions:
       contents: read
       actions: read
@@ -631,14 +635,7 @@ jobs:
           bash scripts/select-direct-upgrade-baseline.sh "$BASELINE" "$latest" "$DATEV_BASELINE_TAG" \
             >> "$GITHUB_OUTPUT"
 
-      - name: Record matching Datev baseline
-        if: steps.previous.outputs.skip == 'true'
-        run: |
-          echo "Datev's confirmed installed release matches the latest final release; one upgrade test covers both baselines." \
-            >> "$GITHUB_STEP_SUMMARY"
-
       - name: Checkout selected baseline release
-        if: steps.previous.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.previous.outputs.tag }}
@@ -646,20 +643,17 @@ jobs:
           persist-credentials: false
 
       - name: Install Helm
-        if: steps.previous.outputs.skip != 'true'
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.2.4
 
       - name: Create disposable Kubernetes cluster
-        if: steps.previous.outputs.skip != 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
           cluster_name: direct-upgrade
 
       - name: Build both charts' dependencies
-        if: steps.previous.outputs.skip != 'true'
         run: |
           set -euo pipefail
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
@@ -674,7 +668,6 @@ jobs:
           helm dependency build "$CHART_DIR"
 
       - name: Resolve verified image digests
-        if: steps.previous.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
@@ -690,10 +683,11 @@ jobs:
           printf '%s\n' "$candidate_digest" > "$RUNNER_TEMP/candidate-digest.txt"
 
       - name: Install last release and upgrade to candidate
-        if: steps.previous.outputs.skip != 'true'
+        env:
+          CANDIDATE_VALUES: ${{ matrix.candidate_values }}
         run: |
           bash scripts/test-direct-upgrade.sh \
-            "$(cat "$RUNNER_TEMP/previous-chart-path")" "$CHART_DIR" \
+            "$(cat "$RUNNER_TEMP/previous-chart-path")" "$CHART_DIR" "$CANDIDATE_VALUES" \
             "$(cat "$RUNNER_TEMP/previous-digest")" "$(cat "$RUNNER_TEMP/candidate-digest.txt")" \
             "$IMAGE_BASE"
 
@@ -927,7 +921,7 @@ jobs:
           FINAL_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           bash scripts/test-direct-upgrade.sh \
-            "$CHART_DIR" "$CHART_DIR" "$FINAL_DIGEST" "$FINAL_DIGEST" "$IMAGE_BASE"
+            "$CHART_DIR" "$CHART_DIR" scripts/direct-upgrade-candidate-values.yaml "$FINAL_DIGEST" "$FINAL_DIGEST" "$IMAGE_BASE"
           echo "Final release ${GITHUB_REF_NAME} passed its baseline fixture preflight." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect cluster diagnostics on failure
