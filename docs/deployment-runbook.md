@@ -379,9 +379,9 @@ Inspect the pinned chart with
 when reviewing the cluster installation.
 
 The reference EnvoyProxy requests an internet-facing NLB with instance targets,
-`externalTrafficPolicy: Local`, two proxy replicas on separate nodes and a
-one-pod disruption budget. The cluster must have a compatible AWS Load Balancer
-Controller and two schedulable nodes before applying it. Verify the generated
+`externalTrafficPolicy: Local`, two proxy replicas on separate nodes, preferred
+zone spread and a one-pod disruption budget. The cluster must have a compatible
+AWS Load Balancer Controller and two schedulable nodes before applying it. Verify the generated
 Service and actual target group before routing traffic. The deployment identity
 needs `get`, `list`, `watch`, `create`, `update`, `patch` and `delete` for `HTTPRoute` and
 `BackendTrafficPolicy` in the application namespace; the deploy workflow

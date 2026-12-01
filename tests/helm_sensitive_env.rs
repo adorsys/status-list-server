@@ -2595,6 +2595,14 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][0]["whenUnsatisfiable"],
         "DoNotSchedule"
     );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][1]["topologyKey"],
+        "topology.kubernetes.io/zone"
+    );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][1]["whenUnsatisfiable"],
+        "ScheduleAnyway"
+    );
     let annotations = &kubernetes["envoyService"]["annotations"];
     assert_eq!(
         annotations["service.beta.kubernetes.io/aws-load-balancer-type"],
