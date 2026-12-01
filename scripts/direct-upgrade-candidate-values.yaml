@@ -1,10 +1,5 @@
 # Operator additions required by the candidate release.
 statuslist:
-  issuerRegistry:
-    path: /etc/status-list-server/issuers.yaml
-    volume:
-      configMap:
-        name: direct-upgrade-issuers
   env:
     # statuslist runs the hosted profile.
     APP_SERVER__PROFILE: hosted

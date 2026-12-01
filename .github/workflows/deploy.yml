@@ -606,7 +606,7 @@ jobs:
         include:
           - baseline: latest-final
             candidate_values: scripts/direct-upgrade-candidate-values.yaml
-          - baseline: datev
+          - baseline: deployment-baseline
             candidate_values: scripts/direct-upgrade-datev-candidate-values.yaml
     permissions:
       contents: read
@@ -626,13 +626,15 @@ jobs:
           DATEV_BASELINE_TAG: ${{ vars.DATEV_BASELINE_TAG }}
         run: |
           set -euo pipefail
-          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
-            | sed 's@^refs/tags/@@' | bash scripts/select-latest-final.sh)
+          released_tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed 's@^refs/tags/@@' \
+            | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+          latest=$(printf '%s\n' "$released_tags" | bash scripts/select-latest-final.sh)
           if [[ -z "$latest" ]]; then
             echo "::error::No stable release tag was found."
             exit 1
           fi
-          bash scripts/select-direct-upgrade-baseline.sh "$BASELINE" "$latest" "$DATEV_BASELINE_TAG" \
+          bash scripts/select-direct-upgrade-baseline.sh "$BASELINE" "$latest" "$DATEV_BASELINE_TAG" "$released_tags" \
             >> "$GITHUB_OUTPUT"
 
       - name: Checkout selected baseline release
@@ -693,16 +695,71 @@ jobs:
 
       - name: Collect cluster diagnostics on failure
         if: failure()
+        run: bash scripts/collect-direct-upgrade-diagnostics.sh
+
+  candidate-baseline-preflight:
+    name: Candidate Baseline Fixture Preflight (${{ matrix.baseline }})
+    runs-on: ubuntu-latest
+    needs: [validate-tag, image-source, verify-provenance, direct-upgrade]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate-tag.outputs.is_final == 'false')) && needs.image-source.result == 'success' && needs.verify-provenance.result == 'success' && needs.direct-upgrade.result == 'success' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - baseline: latest-final
+            candidate_values: scripts/direct-upgrade-candidate-values.yaml
+          - baseline: deployment-baseline
+            candidate_values: scripts/direct-upgrade-datev-candidate-values.yaml
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.2.4
+
+      - name: Create disposable Kubernetes cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: direct-upgrade
+
+      - name: Build candidate chart dependencies
         run: |
-          kubectl get pods -n direct-upgrade -o wide || true
-          kubectl describe pods -n direct-upgrade || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server --previous --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server -c wait-for-db --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server -c wait-for-postgres --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=postgres --tail=150 || true
-          kubectl get events -n direct-upgrade --sort-by=.lastTimestamp || true
-          helm history statuslist -n direct-upgrade || true
+          helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+          helm dependency build "$CHART_DIR"
+
+      - name: Resolve verified candidate image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$SOURCE_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            --name image-digest-fscert --dir "$RUNNER_TEMP/candidate-digest"
+          digest=$(cat "$RUNNER_TEMP/candidate-digest/image-digest-fscert.txt")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Invalid candidate image digest."; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Preflight candidate chart, image and fixture
+        env:
+          CANDIDATE_VALUES: ${{ matrix.candidate_values }}
+          CANDIDATE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          bash scripts/test-direct-upgrade.sh \
+            "$CHART_DIR" "$CHART_DIR" "$CANDIDATE_VALUES" "$CANDIDATE_DIGEST" "$CANDIDATE_DIGEST" "$IMAGE_BASE"
+
+      - name: Collect cluster diagnostics on failure
+        if: failure()
+        run: bash scripts/collect-direct-upgrade-diagnostics.sh
 
   promote-tags:
     name: Promote Scanned Digest to Release Tags (${{ matrix.variant.suffix }})
@@ -715,11 +772,12 @@ jobs:
       - scan-image
       - verify-provenance
       - direct-upgrade
+      - candidate-baseline-preflight
     # Check the event too: workflow_dispatch can run on tag refs.
     # !cancelled() drops the implicit all-needs-succeeded rule, so every gate is spelled out here.
     # ci and helm-checks are listed because image-source does not wait for them. A final tag skips
-    # verify-provenance and direct-upgrade; this job verifies the RC's digest against its ref instead.
-    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ci.result == 'success' && needs.helm-checks.result == 'success' && needs.image-source.result == 'success' && needs.scan-image.result == 'success' && (needs.verify-provenance.result == 'success' || needs.validate-tag.outputs.is_final == 'true') && (needs.direct-upgrade.result == 'success' || needs.validate-tag.outputs.is_final == 'true') }}
+    # verify-provenance, direct-upgrade and candidate-baseline-preflight; this job verifies the RC's digest against its ref instead.
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.ci.result == 'success' && needs.helm-checks.result == 'success' && needs.image-source.result == 'success' && needs.scan-image.result == 'success' && (needs.verify-provenance.result == 'success' || needs.validate-tag.outputs.is_final == 'true') && (needs.direct-upgrade.result == 'success' || needs.validate-tag.outputs.is_final == 'true') && (needs.candidate-baseline-preflight.result == 'success' || needs.validate-tag.outputs.is_final == 'true') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -926,14 +984,7 @@ jobs:
 
       - name: Collect cluster diagnostics on failure
         if: failure()
-        run: |
-          kubectl get pods -n direct-upgrade -o wide || true
-          kubectl describe pods -n direct-upgrade || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=status-list-server --previous --tail=150 || true
-          kubectl logs -n direct-upgrade -l app.kubernetes.io/name=postgres --tail=150 || true
-          kubectl get events -n direct-upgrade --sort-by=.lastTimestamp || true
-          helm history statuslist -n direct-upgrade || true
+        run: bash scripts/collect-direct-upgrade-diagnostics.sh
 
   deploy:
     name: Deploy to Production

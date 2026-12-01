@@ -151,6 +151,7 @@ _FINAL_GREEN = {
         scan_image="success",
         verify_provenance="skipped",
         direct_upgrade="skipped",
+        candidate_baseline_preflight="skipped",
         promote_tags="success",
     ),
 }
@@ -159,7 +160,7 @@ _PRERELEASE_GREEN = {
     "github.ref": "refs/tags/v1.2.3-rc.1",
     "github.ref_name": "v1.2.3-rc.1",
     "needs.validate-tag.outputs.is_final": "false",
-    **_outcome(build_and_push="success", verify_provenance="success", direct_upgrade="success"),
+    **_outcome(build_and_push="success", verify_provenance="success", direct_upgrade="success", candidate_baseline_preflight="success"),
 }
 
 
@@ -292,7 +293,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertIn("scripts/select-direct-upgrade-baseline.sh", selection["run"])
         self.assertEqual(selection["env"]["DATEV_BASELINE_TAG"], "${{ vars.DATEV_BASELINE_TAG }}")
         matrix = direct["strategy"]["matrix"]["include"]
-        self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "datev"])
+        self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "deployment-baseline"])
         self.assertEqual(matrix[0]["candidate_values"], "scripts/direct-upgrade-candidate-values.yaml")
         self.assertEqual(matrix[1]["candidate_values"], "scripts/direct-upgrade-datev-candidate-values.yaml")
 
@@ -341,16 +342,19 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertTrue((root / "test_data/certs/dev.key").read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----"))
         script = (root / "scripts/test-direct-upgrade.sh").read_text(encoding="utf-8")
         self.assertIn("<candidate-values>", script)
+        self.assertIn("direct-upgrade-issuers", script)
+        self.assertIn("--dry-run=client -o yaml | kubectl apply -f -", script)
         self.assertNotIn("values-local.yaml", script)
         self.assertIn("statuslist.strategy.type=Recreate", script)
         self.assertIn("/spec/strategy", script)
         candidate = yaml.safe_load((root / "scripts/direct-upgrade-candidate-values.yaml").read_text(encoding="utf-8"))
-        self.assertIn("issuerRegistry", candidate["statuslist"])
         self.assertEqual(candidate["statuslist"]["env"]["APP_SERVER__PROFILE"], "hosted")
         self.assertTrue(str(candidate["statuslist"]["env"]["APP_ADMIN_AUTH__AUDIENCES"]).strip())
         datev = yaml.safe_load((root / "scripts/direct-upgrade-datev-candidate-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(datev["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
-        self.assertNotIn("issuerRegistry", values["statuslist"])
+        self.assertEqual(datev["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
+        self.assertIn("issuerRegistry", values["statuslist"])
+        self.assertEqual(values["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
         self.assertNotIn("image", values["postgres"])
         self.assertIn("/api/v1/status-lists/upgrade-fixture-list", script)
         self.assertIn(".restartCount", script)
@@ -370,8 +374,19 @@ class DeployReleaseGatingTest(unittest.TestCase):
         preflight = steps["Preflight the final chart, image and fixture"]
         self.assertIn('"$CHART_DIR" "$CHART_DIR" scripts/direct-upgrade-candidate-values.yaml "$FINAL_DIGEST" "$FINAL_DIGEST"', preflight["run"])
 
+    def test_candidate_preflight_runs_for_rc_and_dispatch_profiles(self) -> None:
+        job = self.jobs["candidate-baseline-preflight"]
+        self.assertIn("direct-upgrade", self.needs("candidate-baseline-preflight"))
+        self.assertTrue(self.runs("candidate-baseline-preflight", _PRERELEASE_GREEN))
+        self.assertTrue(self.runs("candidate-baseline-preflight", {**_PRERELEASE_GREEN, "github.event_name": "workflow_dispatch"}))
+        self.assertFalse(self.runs("candidate-baseline-preflight", _FINAL_GREEN))
+        matrix = job["strategy"]["matrix"]["include"]
+        self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "deployment-baseline"])
+        preflight = {step["name"]: step for step in job["steps"]}["Preflight candidate chart, image and fixture"]
+        self.assertIn('"$CHART_DIR" "$CHART_DIR" "$CANDIDATE_VALUES" "$CANDIDATE_DIGEST" "$CANDIDATE_DIGEST"', preflight["run"])
+
     def test_upgrade_jobs_need_no_cloud_deployment_credentials(self) -> None:
-        for name in ("direct-upgrade", "final-baseline-preflight"):
+        for name in ("direct-upgrade", "candidate-baseline-preflight", "final-baseline-preflight"):
             with self.subTest(job=name):
                 job = self.jobs[name]
                 self.assertNotIn("environment", job)

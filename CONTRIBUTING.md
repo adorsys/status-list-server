@@ -158,9 +158,9 @@ The normal promotion path is:
 5. Merge `develop` into `stage`. The RC automation creates
    `v<version>-rc.<N>` from the `stage` commit and deploys it for validation.
    After the build and provenance checks, the release workflow upgrades from
-   both the latest final release and the confirmed Datev-installed release in
-   disposable kind clusters. It skips the second run when those releases match.
-   Both runs seed PostgreSQL before upgrading to the candidate chart and image.
+   both the latest final release and the confirmed deployment baseline in
+   disposable kind clusters, each with that deployment's profile. Both runs
+   seed PostgreSQL before upgrading to the candidate chart and image.
    Migration or readiness failure blocks image tag promotion and production
    deployment. A missing `DATEV_BASELINE_TAG` repository variable also blocks
    promotion. The `stage` to `main` promotion gate requires a successful RC
@@ -186,11 +186,9 @@ The normal promotion path is:
    failure that recurs blocks the release until its cause is fixed. If the
    candidate's run failed there for a one-off reason, re-run that job; once
    the run concludes `success`, the candidate can be promoted without cutting
-   a new one. After final image tags are promoted, the [release validation
-   checklist](docs/release-validation.md) records the **Final Release Baseline
-   Preflight** result. It uses disposable kind infrastructure and does not
-   promote another image or deploy to EKS. A failure is visible in the final
-   release run and must be fixed before the next RC.
+   a new one. The **Final Release Baseline Preflight** then checks the new
+   release as the next RC's baseline; see the [release validation
+   checklist](docs/release-validation.md).
 
 The Datev baseline procedure and evidence owner are defined in the [release
 validation checklist](docs/release-validation.md). The EKS staging overlay and

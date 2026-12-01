@@ -94,6 +94,10 @@ list_fields() {
 
 deployment="${release}-status-list-server-deployment"
 kubectl create namespace "$namespace"
+kubectl create configmap direct-upgrade-issuers -n "$namespace" \
+  --from-literal='issuers.yaml=version: 1
+issuers: []
+admins: []'
 
 helm install "$release" "$previous_chart" -n "$namespace" \
   -f "$values" \
@@ -209,7 +213,8 @@ if [[ "$issuers_present" == t ]]; then
 fi
 aggregation_first=$(ISSUER=upgrade-fixture yq -er '.issuers[] | select(.id == strenv(ISSUER)) | .aggregation_id' "$fixture_dir/issuers.yaml")
 kubectl create configmap direct-upgrade-issuers -n "$namespace" \
-  --from-file="issuers.yaml=$fixture_dir/issuers.yaml"
+  --from-file="issuers.yaml=$fixture_dir/issuers.yaml" \
+  --dry-run=client -o yaml | kubectl apply -f -
 if [[ "$quota_present" == t ]]; then
   psql_in_cluster "UPDATE issuers SET list_count = 1 WHERE issuer = 'upgrade-fixture'"
   psql_in_cluster "UPDATE issuers SET list_count = 1000 WHERE issuer LIKE 'upgrade-load-%'"
