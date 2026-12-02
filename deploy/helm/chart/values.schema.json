@@ -241,6 +241,10 @@
           "title": "Ingress",
           "description": "NGINX Ingress exposing the application. Host defaults to statuslist.<global.domain> when set, otherwise localhost. TLS hosts default to *.<global.domain> when global.domain is set, or to the rendered ingress host when secretName is set explicitly.",
           "properties": {
+            "externalDnsEnabled": {
+              "type": "boolean",
+              "description": "When false, retain Ingress routing but hand hostname ownership to another DNS writer."
+            },
             "enabled": {
               "type": "boolean",
               "title": "Render the Ingress"
@@ -331,7 +335,7 @@
         "gateway": {
           "type": "object",
           "title": "Gateway API mode",
-          "description": "Renders HTTPRoutes and Envoy Gateway BackendTrafficPolicies instead of the Ingresses. The routes reuse statuslist.ingress hostnames, management.path and management.enabled, and never target the admin port. Requires APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for and APP_RATE_LIMIT__TRUSTED_PROXIES covering the Envoy pods.",
+          "description": "Renders HTTPRoutes and Envoy Gateway BackendTrafficPolicies. The routes reuse statuslist.ingress hostnames, management.path and management.enabled, and never target the admin port. Requires APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for and APP_RATE_LIMIT__TRUSTED_PROXIES covering the Envoy pods.",
           "additionalProperties": false,
           "properties": {
             "enabled": {
@@ -569,7 +573,7 @@
         "networkPolicy": {
           "type": "object",
           "title": "NetworkPolicy",
-          "description": "Opt-in NetworkPolicy (default OFF). When enabled, ingress is split per port: the public port allows ANY source when ingress is empty (you MUST restrict it), while management and admin DENY ALL when their selector lists are empty. Egress always allows 443/53 to 0.0.0.0/0; egressInternal is appended to the database-port rule and inherits that port; databaseEgress is required for MySQL/external databases.",
+          "description": "Opt-in NetworkPolicy (default OFF). The public port allows ANY source when its effective edge peer list is empty (you MUST restrict it); management and admin DENY ALL when their lists are empty. Gateway peers join Ingress peers when both edges are enabled. Egress always allows 443/53 to 0.0.0.0/0; egressInternal is appended to the database-port rule and inherits that port; databaseEgress is required for MySQL/external databases.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -578,12 +582,22 @@
             "ingress": {
               "type": "array",
               "title": "Ingress from selectors",
-              "description": "When empty (and enabled=true), ANY source can reach the PUBLIC service port. Add podSelector/namespaceSelector/ipBlock entries to restrict sources."
+              "description": "Ingress controller peers for the public port. With no Gateway, an empty list admits any source."
             },
             "managementIngress": {
               "type": "array",
               "title": "Management port from selectors",
               "description": "Source selectors for the MANAGEMENT port. An EMPTY list DENIES ALL management traffic."
+            },
+            "gatewayIngress": {
+              "type": "array",
+              "title": "Gateway public port selectors",
+              "description": "Public port peers added when gateway.enabled is true; combined with ingress peers when both edges are enabled."
+            },
+            "gatewayManagementIngress": {
+              "type": "array",
+              "title": "Gateway management port selectors",
+              "description": "Management port peers added when gateway.enabled is true; combined with ingress peers when both edges are enabled."
             },
             "adminIngress": {
               "type": "array",

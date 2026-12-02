@@ -218,9 +218,12 @@ The public and management client address comes from `rate_limit.client_ip_source
 `X-Forwarded-For` only when the peer is listed in `rate_limit.trusted_proxies`
 (`APP_RATE_LIMIT__TRUSTED_PROXIES`, a comma-separated list of addresses or CIDR
 networks), from the right: it skips entries that are themselves trusted
-proxies and keys on the first one that is not. That entry was appended by a
-trusted proxy, so a client cannot choose it; anything a client puts further
-left is ignored, as are `X-Real-Ip` and `Forwarded`. Every `X-Forwarded-For`
+proxies and keys on the first one that is not. When the last proxy appends the
+observed client address and the client is outside the trusted ranges, the
+client cannot choose that entry; anything it puts further left is ignored, as
+are `X-Real-Ip` and `Forwarded`. A caller inside a trusted range can make the
+server skip its address and use a forged entry; reserve those ranges for proxy
+pods or prove such callers cannot reach this route. Every `X-Forwarded-For`
 header line counts, in order, and an unparsable entry, including one that
 carries a port, ends the walk at the nearest trusted address. IPv6 addresses are
 keyed by their /64, since one subscriber usually holds a whole /64.
@@ -267,7 +270,8 @@ in front of the server. Each layer limits what it can identify:
   through a rate limit service backed by Redis, and let requests pass when that
   service cannot answer. No route leads to the admin listener.
 - **Server.** The tiers above stay as a safety net. Behind Envoy they key on the
-  address Envoy appends to `X-Forwarded-For`, which needs
+  address Envoy appends to `X-Forwarded-For` after removing the caller's
+  forwarding header, which needs
   `rate_limit.client_ip_source=rightmost_x_forwarded_for` and
   `rate_limit.trusted_proxies` covering the Envoy pods. Only the server can
   apply an issuer's budget, because only the server verifies the issuer.
