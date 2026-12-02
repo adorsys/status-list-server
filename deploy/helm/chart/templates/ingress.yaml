@@ -1,4 +1,7 @@
-{{- if and .Values.statuslist.ingress.enabled (not .Values.statuslist.gateway.enabled) }}
+{{- if .Values.statuslist.ingress.enabled }}
+{{- if and (not .Values.statuslist.ingress.externalDnsEnabled) (or (hasKey .Values.statuslist.ingress.annotations "external-dns.alpha.kubernetes.io/hostname") (hasKey .Values.statuslist.ingress.annotations "external-dns.kubernetes.io/hostname") (hasKey .Values.statuslist.ingress.management.annotations "external-dns.alpha.kubernetes.io/hostname") (hasKey .Values.statuslist.ingress.management.annotations "external-dns.kubernetes.io/hostname")) }}
+{{- fail "ingress.externalDnsEnabled=false requires removing custom external-dns hostname annotations" }}
+{{- end }}
 {{- if eq (.Values.statuslist.env.APP_SERVER__PROFILE | default "private") "hosted" }}
 {{- $_ := required "hosted ingress requires statuslist.ingress.externalDnsHostname" .Values.statuslist.ingress.externalDnsHostname }}
 {{- $_ := required "hosted ingress requires statuslist.ingress.tls.secretName" .Values.statuslist.ingress.tls.secretName }}
@@ -22,7 +25,9 @@ metadata:
     {{- include "status-list-server-chart.labels" . | nindent 4 }}
   namespace: {{ .Release.Namespace }}
   annotations:
-    {{- if ne $ingressHost "localhost" }}
+    {{- if not .Values.statuslist.ingress.externalDnsEnabled }}
+    external-dns.alpha.kubernetes.io/ingress-hostname-source: annotation-only
+    {{- else if ne $ingressHost "localhost" }}
     external-dns.alpha.kubernetes.io/hostname: {{ $ingressHost }}
     {{- end }}
     {{- if .Values.statuslist.ingress.annotations }}
@@ -69,9 +74,12 @@ metadata:
     {{- include "status-list-server-chart.labels" . | nindent 4 }}
   namespace: {{ .Release.Namespace }}
   annotations:
+    {{- if not .Values.statuslist.ingress.externalDnsEnabled }}
+    external-dns.alpha.kubernetes.io/ingress-hostname-source: annotation-only
+    {{- end }}
     # Regex paths: management writes share /api/v1/status-lists/ with public reads.
     nginx.ingress.kubernetes.io/use-regex: "true"
-    {{- if and (ne $mgmtHost "localhost") (ne (.Values.statuslist.ingress.management.hostname | default "") "") }}
+    {{- if and .Values.statuslist.ingress.externalDnsEnabled (ne $mgmtHost "localhost") (ne (.Values.statuslist.ingress.management.hostname | default "") "") }}
     external-dns.alpha.kubernetes.io/hostname: {{ $mgmtHost }}
     {{- end }}
     {{- if .Values.statuslist.ingress.management.annotations }}
