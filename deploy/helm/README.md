@@ -381,6 +381,14 @@ portal URL comes from the site values file.
 | `statuslist.gateway.rateLimit.global.enabled` | `false` | Also count each address across Envoy replicas |
 | `statuslist.gateway.rateLimit.global.shadowMode` | `true` | Count and report without rejecting |
 
+Global rules need the Envoy Gateway rate-limit service and a dedicated Redis.
+The cluster platform owner manages both, while this application chart only
+renders the policies. Enable global rules in
+shadow mode first, verify both policies are accepted and routes stay healthy,
+then disable shadow mode in a reviewed values change. The
+[runbook](../../docs/deployment-runbook.md#enable-global-per-address-rate-limits)
+has the verification steps.
+
 The routes take `statuslist.ingress.externalDnsHostname` (or `global.domain`),
 `management.hostname` and `management.path` from the Ingress values; the hosted
 profile requires `externalDnsHostname`, as its Ingress does. The other
@@ -396,11 +404,9 @@ most 10 requests in any second, while its tier allows a burst of 100 and then on
 request a second. One `PATCH` can change up to 5000 statuses, so most issuers
 stay well below the limit; raise `managementRequestsPerSecond` if yours do not.
 
-Follow the [deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway):
-it covers the topology this assumes, the values the
-render requires, applying [`chart/values-envoy-gateway.yaml`](chart/values-envoy-gateway.yaml),
-enabling the global rules, and verifying the cap across replicas and a Redis
-outage. [`scripts/check-envoy-gateway-kind.sh`](../../scripts/check-envoy-gateway-kind.sh)
+Follow the [deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway)
+for the topology, values, global rules, replica cap and Redis outage checks.
+[`scripts/check-envoy-gateway-kind.sh`](../../scripts/check-envoy-gateway-kind.sh)
 checks the edge limits, routing and `429` responses in a throwaway kind cluster.
 
 ## Configure Signing Credentials

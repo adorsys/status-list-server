@@ -332,10 +332,9 @@ explains how the edge and server limits fit together.
     reference topology then gives its clients one shared edge bucket. To use
     forwarded addresses for separate buckets, use a separately reviewed
     ClientTrafficPolicy and restrict direct access to Envoy to those proxies.
-    Do not treat `numTrustedHops: 0` or `1` as safe direct-edge settings in
-    Envoy Gateway v1.10: the zero-hop reference let callers choose their edge
-    buckets, and the documented one-hop setting reads the rightmost XFF entry.
-    Recheck forwarding-header spoofing end to end.
+    In Envoy Gateway v1.10, `xForwardedFor.numTrustedHops: 0` and `1` both
+    select the rightmost XFF address for the edge bucket. Use that mode only
+    when a trusted upstream overwrites XFF and direct access is blocked.
 - **Only Envoy may reach the public and management ports.** Set
   `APP_RATE_LIMIT__TRUSTED_PROXIES` to the Envoy pods' addresses, in practice the
   pod CIDR. Trusting the whole CIDR is safe only because the overlay's
@@ -374,15 +373,12 @@ and portal hostnames explicitly. To issue it before DNS cutover, configure the
 issuer to solve both names with DNS-01 or provide another verified issuance
 path; the portal's HTTP-01 challenge cannot rely on a hostname that has not
 yet been routed to its solver.
-Inspect the pinned chart with
-`helm show chart oci://docker.io/envoyproxy/gateway-helm --version v1.10.0`
-when reviewing the cluster installation.
-
-The reference EnvoyProxy requests an internet-facing NLB with instance targets,
+The reference EnvoyProxy uses the cluster's existing AWS service controller to
+request an internet-facing NLB with instance targets. It also sets
 `externalTrafficPolicy: Local`, two proxy replicas on separate nodes, preferred
-zone spread and a one-pod disruption budget. The cluster must have a compatible
-AWS Load Balancer Controller and two schedulable nodes before applying it. Verify the generated
-Service and actual target group before routing traffic. The deployment identity
+zone spread and a one-pod disruption budget. The cluster needs two schedulable
+nodes before applying it. Verify the generated Service and actual target group
+before routing traffic. The deployment identity
 needs `get`, `list`, `watch`, `create`, `update`, `patch` and `delete` for `HTTPRoute` and
 `BackendTrafficPolicy` in the application namespace; the deploy workflow
 checks these permissions before it changes the release.
@@ -392,71 +388,83 @@ Production values live in the repository. The deploy workflow reads one
 `values-envoy-gateway.yaml` to that list in a reviewed change to enable the
 routes. It disables the nginx Ingresses by default; set
 `statuslist.ingress.enabled=true` in the same reviewed values list when both
-edges must serve during a handoff. The DATEV overlay already supplies the node
-subnets used by both nginx and Envoy pods as trusted proxy ranges. Because all
-pods share those subnets with the VPC CNI, do not assume the range can be
-narrowed just by removing nginx. The NetworkPolicy must admit only the edge
-pods to the server ports, and Envoy removes caller-supplied `X-Forwarded-For`
-before it appends the observed peer.
+edges must serve during a handoff. Set trusted proxy ranges to the addresses
+Envoy uses when it connects to the server. With the AWS VPC CNI, Envoy shares
+node subnets with other pods, so removing nginx does not by itself narrow those
+ranges. The NetworkPolicy must admit only edge pods to the server ports, and
+Envoy removes caller-supplied `X-Forwarded-For` before appending the observed
+peer.
 
-#### DNS cutover and verification
+#### DNS handoff and verification
 
-The nginx Ingress is an ExternalDNS source even when its hostname annotation is
-removed: its rule and TLS specification still name hosts, including the chart's
-wildcard TLS host. Set `statuslist.ingress.externalDnsEnabled=false` in a reviewed release while the
-Ingress remains, and verify ExternalDNS no longer claims the record. This
-renders `ingress-hostname-source: annotation-only` without a hostname
-annotation. Check that no other Service or Ingress claims either hostname or
-the wildcard, and inspect the authoritative wildcard record.
-Only then let the designated DNS writer change the authoritative records.
-ExternalDNS uses `upsert-only` here, which still permits it to overwrite a
-manual change when an old source remains.
+When an Ingress and Gateway serve the same hostname during a handoff, set
+`statuslist.ingress.externalDnsEnabled=false` in a reviewed release before
+another DNS writer takes ownership. This retains the Ingress but makes
+ExternalDNS use annotation-only hostname discovery without a hostname
+annotation. Inspect Ingress rules, TLS hosts (including wildcards), Services,
+and the authoritative records to confirm no source still claims the name.
+Record the DNS writer, target, TTL and rollback route for each hostname.
 
-Before changing DNS, pin probes to the Envoy load balancer using each real
-hostname, for example:
+Before changing DNS, pin probes to Envoy's load balancer while retaining the
+real hostname for TLS verification:
 
 ```bash
-curl --connect-to "statuslist.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
-  https://statuslist.eudi-adorsys.com/health/live
-curl --connect-to "statuslist-portal.eudi-adorsys.com:443:${ENVOY_LB_HOST}:443" \
-  https://statuslist-portal.eudi-adorsys.com/
+curl --connect-to "<host>:443:${ENVOY_LB_HOST}:443" "https://<host>/"
 ```
 
-Verify valid TLS, accepted routes and resolved backends for both applications.
-From two external networks, exhaust the intended application address budget on
-one and verify the other still succeeds. Check every server pod's logs over
-that window for unexpected `ignoring X-Forwarded-For` warnings. The edge and
-application limits must both be exercised; a healthy nginx path must not mask
-an Envoy failure. Repeat after the old Ingress is removed, and inspect the
-authoritative DNS records after reconciliation and for the old record TTL.
+Verify valid TLS, accepted routes and resolved backends for every application.
+From two external networks, exhaust one network's intended application address
+budget and verify the other still succeeds. Check every server pod's logs over
+that window for unexpected `ignoring X-Forwarded-For` warnings. Exercise both
+edge and application limits. Repeat after removing the old Ingress, and inspect
+authoritative DNS after reconciliation and through the old record TTL.
 
-The reference Gateway exposes HTTPS on port 443 only. It does not retain nginx's
-port 80 redirect. Add and verify an HTTP redirect listener before cutover if
-clients require that behavior; otherwise communicate the HTTPS-only change.
-The Gateway retains nginx's `Strict-Transport-Security: max-age=15724800;
-includeSubDomains` response header for both hostnames.
+The reference Gateway exposes HTTPS on port 443 only. Add and verify an HTTP
+redirect listener if clients need port 80. Its HTTPS listeners set
+`Strict-Transport-Security: max-age=15724800; includeSubDomains`.
 
-Keep the Ingress with `externalDnsEnabled=false` through the rollback window.
-Rollback the server hostname to its verified nginx target independently while
-that Ingress remains. Once removed, restoring it requires a reviewed release
-and promotion through the tag-only deploy workflow. Never delete a hostname's
-own record to roll back: the wildcard can make it resolve to nginx without a
-matching route or certificate. Keep the portal hostname on Envoy unless a separate nginx portal route and TLS
-certificate have been deployed and tested. Restore DNS ownership to nginx only
-after the record points at the intended target, then verify both applications
-through their respective edges.
+Keep the old Ingress with `externalDnsEnabled=false` through the rollback
+window. Move each hostname's explicit DNS record back to its verified old
+target if needed; do not delete it and let a wildcard choose the target. Once
+the Ingress is removed, restoring it requires a reviewed release and promotion
+through the tag-only deploy workflow.
+
+#### Enable global per-address rate limits
+
+The per-replica rules work without Redis. Global rules require Envoy Gateway's
+rate-limit service and a dedicated Redis, separate from the application's
+optional status-list cache. The cluster platform owner provisions and operates
+that Redis and the controller's rate-limit service, with the Redis backend set
+in its Terraform-managed controller values. This repository's
+[`envoy-gateway.yaml`](../deploy/helm/envoy-gateway.yaml) is the kind test
+reference for those settings. The application chart only controls the
+`BackendTrafficPolicy` rules. Keep global rules disabled until Redis and the
+rate-limit service are ready.
+
+1. In reviewed application values, set
+   `statuslist.gateway.rateLimit.global.enabled=true` and leave
+   `statuslist.gateway.rateLimit.global.shadowMode=true`. Verify both public and
+   management `BackendTrafficPolicy` resources report `Accepted=True`, both
+   routes stay healthy, and neither returns `500` because a policy cannot be
+   applied. Shadow mode observes the global budget without rejecting requests.
+2. After the shadow-mode observations match the intended address budgets, set
+   `statuslist.gateway.rateLimit.global.shadowMode=false` in another reviewed
+   values change. Verify policy acceptance and the global `429` cap across two
+   replicas. The controller's `failClosed=false` setting keeps the per-replica
+   and server limits active during a Redis outage.
 
 #### Verify the cap across two Envoy replicas
 
 This sends sustained load from one address; run it in a test cluster or a quiet
 window, with the global rules enforced (`shadowMode=false`).
 
-1. Give the Gateway two Envoy replicas and wait for both:
+1. Confirm the reference EnvoyProxy's two replicas are ready on distinct nodes.
+   Change its committed manifest if a different replica count is needed:
 
    ```bash
-   kubectl patch envoyproxy statuslist -n envoy-gateway-system --type merge \
-     -p '{"spec":{"provider":{"kubernetes":{"envoyDeployment":{"replicas":2}}}}}'
    kubectl wait pod -n envoy-gateway-system --for condition=Ready --timeout 120s \
+     -l gateway.envoyproxy.io/owning-gateway-name=statuslist
+   kubectl get pods -n envoy-gateway-system -o wide \
      -l gateway.envoyproxy.io/owning-gateway-name=statuslist
    ```
 

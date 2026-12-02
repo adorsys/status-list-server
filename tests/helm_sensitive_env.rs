@@ -2606,11 +2606,11 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
     let annotations = &kubernetes["envoyService"]["annotations"];
     assert_eq!(
         annotations["service.beta.kubernetes.io/aws-load-balancer-type"],
-        "external"
+        "nlb"
     );
     assert_eq!(
-        annotations["service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"],
-        "instance"
+        annotations["service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled"],
+        "true"
     );
     assert_eq!(
         annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"],
