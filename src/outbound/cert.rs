@@ -308,6 +308,7 @@ impl CertificateNotYetValid {
 
 struct ValidatedFileChain<'a> {
     key: SigningKey,
+    #[cfg(not(feature = "acme"))]
     expires_at: i64,
     leaf: X509Certificate<'a>,
 }
@@ -347,6 +348,7 @@ fn validate_file_chain<'a>(
     }
     Ok(ValidatedFileChain {
         key,
+        #[cfg(not(feature = "acme"))]
         expires_at,
         leaf,
     })
