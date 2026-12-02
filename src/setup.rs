@@ -2351,6 +2351,20 @@ mod general_tests {
             }
         }
 
+        fn install_test_signer(state: &mut crate::server::AppState) {
+            let test_signer = Arc::new(crate::test_utils::TestCertProvider {
+                key_pem: include_str!("../test_data/ec-private.pem").to_string(),
+                cert_chain: Some(vec!["ZHVtbXlfY2VydA==".into()]),
+            });
+            state.service = Arc::new(crate::domain::service::Service::from_arcs(
+                Arc::clone(&state.service.status_list_repo),
+                Arc::clone(&state.service.credential_repo),
+                Arc::clone(&state.service.status_list_cache),
+                state.service.snapshot_repo.clone(),
+                test_signer,
+            ));
+        }
+
         #[tokio::test]
         async fn list_quota_delete_checks_confirmation_retention_and_configured_window() {
             let _ = rustls::crypto::ring::default_provider().install_default();
@@ -2367,7 +2381,8 @@ mod general_tests {
                 ("APP_CACHE__BACKEND", "memory"),
                 ("APP_CACHE__TTL", "300"),
             ]);
-            let state = build_state(&config).await.expect("start with SQLite");
+            let mut state = build_state(&config).await.expect("start with SQLite");
+            install_test_signer(&mut state);
             register_issuer(&state.service, "issuer").await;
             let list_id = uuid::Uuid::new_v4().to_string();
             publish_list(&state.service, "issuer", &list_id).await;
@@ -2508,17 +2523,19 @@ mod general_tests {
                     &retention.to_string(),
                 ),
             ]);
-            let state_a = build_state(&config)
+            let mut state_a = build_state(&config)
                 .await
                 .expect("start first server state");
+            install_test_signer(&mut state_a);
             register_issuer(&state_a.service, "issuer").await;
             let list_id = uuid::Uuid::new_v4().to_string();
             publish_list(&state_a.service, "issuer", &list_id).await;
             assert_eq!(direct_get_status(&state_a, &list_id).await, StatusCode::OK);
 
-            let state_b = build_state(&config)
+            let mut state_b = build_state(&config)
                 .await
                 .expect("start second server state");
+            install_test_signer(&mut state_b);
             assert_eq!(direct_get_status(&state_b, &list_id).await, StatusCode::OK);
 
             run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
