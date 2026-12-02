@@ -117,6 +117,7 @@ impl CertificateProvider for ReloadingCertificateProvider {
 #[derive(Clone)]
 pub struct InlineCertificateProvider {
     material: Arc<SigningMaterial>,
+    expires_at: i64,
 }
 
 #[cfg(not(feature = "acme"))]
@@ -132,12 +133,14 @@ impl InlineCertificateProvider {
         let chain = parse_pem_chain(&cert_pem)?;
         let signing_key_pem = SecretString::from(signing_key_pem);
         let validated = validate_file_chain(&chain, &signing_key_pem, &required_eku)?;
+        ensure_not_expired(validated.expires_at)?;
         let certificate_chain = encode_chain(&chain);
         Ok(Self {
             material: Arc::new(SigningMaterial::new(
                 Some(certificate_chain),
                 Arc::new(validated.key),
             )?),
+            expires_at: validated.expires_at,
         })
     }
 }
@@ -146,6 +149,7 @@ impl InlineCertificateProvider {
 #[async_trait]
 impl CertificateProvider for InlineCertificateProvider {
     async fn signing_material(&self) -> Result<Arc<SigningMaterial>, StatusListError> {
+        ensure_not_expired(self.expires_at)?;
         Ok(self.material.clone())
     }
 }
@@ -296,6 +300,7 @@ fn validate_file_chain<'a>(
     key_pem: &SecretString,
     required_eku: &ObjectIdentifier,
 ) -> Result<ValidatedFileChain<'a>, StatusListError> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut certificates = chain.iter().map(|pem| {
         let (remaining, certificate) =
             x509_parser::parse_x509_certificate(&pem.contents).map_err(invalid_data)?;
@@ -303,6 +308,12 @@ fn validate_file_chain<'a>(
             return Err(invalid_data(
                 "certificate chain entry has trailing DER data",
             ));
+        }
+        let not_before = certificate.validity().not_before;
+        if not_before.timestamp() > now {
+            return Err(invalid_data(format!(
+                "signing certificate is not valid before {not_before}"
+            )));
         }
         Ok(certificate)
     });
@@ -963,6 +974,102 @@ mod tests {
             chain,
             pem_chain_to_base64_der(&cert).expect("b64 der").as_slice()
         );
+    }
+
+    #[cfg(not(feature = "acme"))]
+    fn signing_chain(
+        leaf: rcgen::CertificateParams,
+        mut intermediate: rcgen::CertificateParams,
+    ) -> (String, String) {
+        intermediate.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        intermediate.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
+        let ca_key = rcgen::KeyPair::generate().expect("generate intermediate key");
+        let ca = intermediate
+            .self_signed(&ca_key)
+            .expect("sign intermediate");
+        let issuer = rcgen::Issuer::new(intermediate, ca_key);
+        let key = rcgen::KeyPair::generate().expect("generate leaf key");
+        let cert = leaf.signed_by(&key, &issuer).expect("sign leaf");
+        (format!("{}{}", cert.pem(), ca.pem()), key.serialize_pem())
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[test]
+    fn inline_provider_rejects_expired_intermediate() {
+        let mut intermediate = rcgen::CertificateParams::default();
+        intermediate.not_after = time::OffsetDateTime::now_utc() - time::Duration::days(1);
+        let (cert, key) = signing_chain(status_signing_params(), intermediate);
+        let error = InlineCertificateProvider::new(cert, key, STATUS_SIGNING_EKU)
+            .err()
+            .expect("reject expired intermediate");
+        assert!(error.to_string().contains("signing certificate expired"));
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn inline_provider_stops_signing_when_intermediate_expires() {
+        let lifetime = std::time::Duration::from_secs(3);
+        let mut intermediate = rcgen::CertificateParams::default();
+        intermediate.not_after = time::OffsetDateTime::now_utc() + lifetime;
+        let (cert, key) = signing_chain(status_signing_params(), intermediate);
+        let provider =
+            InlineCertificateProvider::new(cert, key, STATUS_SIGNING_EKU).expect("valid chain");
+        provider.signing_material().await.expect("unexpired chain");
+        tokio::time::sleep(lifetime).await;
+        let error = provider
+            .signing_material()
+            .await
+            .expect_err("reject expired chain");
+        assert!(error.to_string().contains("signing certificate expired"));
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn future_dated_reload_keeps_last_known_good_material() {
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = TempDir::new();
+        let (cert, key) = matching_cert_and_key();
+        let provider = load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
+            .await
+            .expect("provider");
+        let original = provider.signing_material().await.expect("active material");
+        let future = time::OffsetDateTime::now_utc() + time::Duration::minutes(5);
+        let mut future_leaf = status_signing_params();
+        future_leaf.not_before = future;
+        let mut future_intermediate = rcgen::CertificateParams::default();
+        future_intermediate.not_before = future;
+
+        for (leaf, intermediate) in [
+            (future_leaf, rcgen::CertificateParams::default()),
+            (status_signing_params(), future_intermediate),
+        ] {
+            let (cert, key) = signing_chain(leaf, intermediate);
+            let cert_path = dir.path().join("tls.crt");
+            let key_path = dir.path().join("tls.key");
+            tokio::fs::write(&cert_path, cert)
+                .await
+                .expect("write candidate chain");
+            tokio::fs::write(&key_path, key)
+                .await
+                .expect("write candidate key");
+            let error = provider
+                .reload_from_files(
+                    cert_path.to_str().expect("cert path"),
+                    key_path.to_str().expect("key path"),
+                )
+                .await
+                .expect_err("reject future-dated chain");
+            assert!(
+                error
+                    .to_string()
+                    .contains("signing certificate is not valid before")
+            );
+            let retained = provider
+                .signing_material()
+                .await
+                .expect("retain active chain");
+            assert!(Arc::ptr_eq(&retained, &original));
+        }
     }
 
     #[cfg(not(feature = "acme"))]

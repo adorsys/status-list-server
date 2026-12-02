@@ -443,6 +443,10 @@ writing it to the store/mount.
 `-fscert` image loads its certificate. Strings include:
 
 - `signing certificate lacks extended key usage 1.3.6.1.5.5.7.3.45`
+- `signing certificate lacks digitalSignature key usage`
+- `signing certificate includes anyExtendedKeyUsage`
+- `signing certificate is not valid before ...`
+- `signing certificate expired at ...`
 - `server.cert.eku '...' is not a valid object identifier`
 
 **Root cause:** Builds without the `acme` feature require the leaf certificate (the first PEM
@@ -451,13 +455,14 @@ block) to list the OID from `APP_SERVER__CERT__EKU`, by default id-kp-oauthStatu
 `anyExtendedKeyUsage` even if the leaf also lists the required OID. A
 certificate from Let's Encrypt or a CA profile without the required purpose
 is rejected. An `APP_SERVER__CERT__EKU` override changes the required purpose.
-A failed reload keeps the previous signing chain active until its earliest
-certificate expiry.
+Every certificate in a file or inline signing chain must be within its
+validity period when loaded. A failed reload keeps the previous signing chain
+active until its earliest certificate expiry.
 
 **Diagnostics:**
 
 ```bash
-openssl x509 -in tls.crt -noout -ext extendedKeyUsage
+openssl x509 -in tls.crt -noout -dates -ext extendedKeyUsage,keyUsage
 ```
 
 **Fix:** Issue the signing certificate from a CA profile that adds `1.3.6.1.5.5.7.3.45` to the
@@ -1122,6 +1127,8 @@ For quick grep, the application emits these verbatim:
 - `failed to read certificate|signing key PEM file '...'`
 - `store certificate key '...' was not found` / `store signing key '...' was not found`
 - `signing certificate lacks extended key usage ...` / `server.cert.eku '...' is not a valid object identifier`
+- `signing certificate lacks digitalSignature key usage` / `signing certificate includes anyExtendedKeyUsage`
+- `signing certificate is not valid before ...` / `signing certificate expired at ...`
 - `readiness check failed` (WARN)
 - `list_quota_exceeded` / `issuer already has N status lists; the configured maximum is M`
 - `limits.max_lists_per_issuer must be greater than 0`

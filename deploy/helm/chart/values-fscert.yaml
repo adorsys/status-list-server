@@ -5,7 +5,8 @@ statuslist:
   aws:
     mountCredentials: false
   env:
-    # The file-backed signer uses the configured EKU to validate its leaf.
+    # A null removes an ACME setting regardless of which overlay set it.
+    # The file-backed signer still uses the configured EKU to validate its leaf.
     APP_SERVER__CERT__ACME_DIRECTORY_URL: null
     APP_SERVER__CERT__RENEWAL_CRON_SCHEDULE: null
     APP_SERVER__CERT__EMAIL: null
