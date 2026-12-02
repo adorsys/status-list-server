@@ -2321,6 +2321,11 @@ mod general_tests {
         use super::*;
         use crate::outbound::sql::{status_list_id_registry, status_lists};
         use crate::test_utils::{publish_list, register_issuer};
+        use axum::{
+            extract::{Path, Query, State},
+            http::{HeaderMap, StatusCode},
+            response::IntoResponse,
+        };
         use sea_orm::{ConnectionTrait, EntityTrait};
 
         fn database_file() -> (std::path::PathBuf, String) {
@@ -2328,6 +2333,22 @@ mod general_tests {
             std::fs::create_dir_all(&dir).expect("create temp dir");
             let url = format!("sqlite://{}?mode=rwc", dir.join("status-list.db").display());
             (dir, url)
+        }
+
+        async fn direct_get_status(state: &crate::server::AppState, list_id: &str) -> StatusCode {
+            let result = crate::server::handlers::get_status_list(
+                State(state.clone()),
+                Path(list_id.to_string()),
+                Ok(Query(crate::server::handlers::StatusListQuery {
+                    time: None,
+                })),
+                HeaderMap::new(),
+            )
+            .await;
+            match result {
+                Ok(response) => response.into_response().status(),
+                Err(error) => error.into_response().status(),
+            }
         }
 
         #[tokio::test]
@@ -2343,11 +2364,14 @@ mod general_tests {
                     "APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS",
                     &snapshot_retention_secs.to_string(),
                 ),
+                ("APP_CACHE__BACKEND", "memory"),
+                ("APP_CACHE__TTL", "300"),
             ]);
             let state = build_state(&config).await.expect("start with SQLite");
             register_issuer(&state.service, "issuer").await;
             let list_id = uuid::Uuid::new_v4().to_string();
             publish_list(&state.service, "issuer", &list_id).await;
+            assert_eq!(direct_get_status(&state, &list_id).await, StatusCode::OK);
 
             let missing_confirmation =
                 run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id))
@@ -2430,6 +2454,98 @@ mod general_tests {
                     .unwrap()
                     .deleted_at
                     .is_some()
+            );
+            assert_eq!(
+                direct_get_status(&state, &list_id).await,
+                StatusCode::NOT_FOUND,
+                "a warm per-process cache must not serve a list after deletion"
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[cfg(feature = "redis-tests")]
+        #[tokio::test]
+        async fn list_quota_delete_returns_not_found_through_shared_redis_cache() {
+            use testcontainers_modules::testcontainers::{
+                GenericImage,
+                core::{IntoContainerPort, WaitFor},
+                runners::AsyncRunner,
+            };
+
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let redis = GenericImage::new("redis", "8.10-alpine")
+                .with_exposed_port(6379.tcp())
+                .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+                .start()
+                .await
+                .expect("start test Redis");
+            let redis_host = redis
+                .get_host()
+                .await
+                .expect("resolve test Redis host")
+                .to_string();
+            let redis_port = redis
+                .get_host_port_ipv4(6379)
+                .await
+                .expect("resolve test Redis port")
+                .to_string();
+
+            let startable = Startable::new().await;
+            let (dir, database) = database_file();
+            let retention = 180 * 24 * 60 * 60;
+            let prefix = format!("status-list-server:delete-test:{}:", uuid::Uuid::new_v4());
+            let config = startable.config(&[
+                ("APP_DATABASE__BACKEND", "sqlite"),
+                ("APP_DATABASE__URL", &database),
+                ("APP_CACHE__BACKEND", "redis"),
+                ("APP_CACHE__HOST", &redis_host),
+                ("APP_CACHE__PORT", &redis_port),
+                ("APP_CACHE__KEY_PREFIX", &prefix),
+                ("APP_CACHE__TTL", "300"),
+                (
+                    "APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS",
+                    &retention.to_string(),
+                ),
+            ]);
+            let state_a = build_state(&config)
+                .await
+                .expect("start first server state");
+            register_issuer(&state_a.service, "issuer").await;
+            let list_id = uuid::Uuid::new_v4().to_string();
+            publish_list(&state_a.service, "issuer", &list_id).await;
+            assert_eq!(direct_get_status(&state_a, &list_id).await, StatusCode::OK);
+
+            let state_b = build_state(&config)
+                .await
+                .expect("start second server state");
+            assert_eq!(direct_get_status(&state_b, &list_id).await, StatusCode::OK);
+
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
+                .await
+                .expect("retire list");
+            let eligible_retired_at =
+                time::OffsetDateTime::now_utc().unix_timestamp() - retention as i64 - 1;
+            let db = connect_database_pool(&config)
+                .await
+                .expect("connect to SQLite");
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {eligible_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .expect("make list eligible for deletion");
+            run_list_quota_command(
+                &config,
+                "delete",
+                &[list_id.clone(), "--confirm-no-live-tokens".into()],
+            )
+            .await
+            .expect("delete retired list");
+
+            assert_eq!(
+                direct_get_status(&state_b, &list_id).await,
+                StatusCode::NOT_FOUND,
+                "a Redis hit from another server state must not serve a deleted list"
             );
             drop(db);
             let _ = std::fs::remove_dir_all(dir);
