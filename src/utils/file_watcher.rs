@@ -50,45 +50,59 @@ impl FileWatcher {
     }
 
     /// Debounced 500 ms; callbacks run one at a time.
+    #[cfg(any(test, feature = "sqlite", feature = "postgres", feature = "mysql"))]
     pub(crate) fn spawn<F, Fut>(self, target: &'static str, on_change: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let callback = Arc::new(on_change);
-        let paths = self.paths.clone();
-        let (tx, rx) = mpsc::channel(32);
-
-        let _native_started = spawn_notify_watcher(paths.clone(), tx.clone(), target);
-        // Native notifications are low-latency but can miss a replacement on
-        // some filesystems. Polling the content fingerprint as well closes
-        // that gap; the debouncer discards duplicate notifications.
-        spawn_poll_watcher(paths.clone(), tx, target, self.poll_interval, None);
-        spawn_debouncer(paths, rx, callback, target, None, false);
+        self.spawn_internal(target, false, move || {
+            let callback = on_change();
+            async move {
+                callback.await;
+                None
+            }
+        });
     }
 
-    /// Spawn watching and reconcile once both watcher baselines have been
-    /// captured. This closes the startup window in which a file can change
-    /// after the registry is loaded but before polling/debouncing begins.
+    /// Reconcile once both watcher baselines have been captured.
     pub(crate) fn spawn_with_initial_reconcile<F, Fut>(self, target: &'static str, on_change: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let callback = Arc::new(on_change);
-        let paths = self.paths.clone();
+        self.spawn_internal(target, true, move || {
+            let callback = on_change();
+            async move {
+                callback.await;
+                None
+            }
+        });
+    }
+
+    /// Reconcile at startup and let each callback schedule its next attempt.
+    #[cfg(not(feature = "acme"))]
+    pub(crate) fn spawn_with_retry<F, Fut>(self, target: &'static str, on_change: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<Duration>> + Send + 'static,
+    {
+        self.spawn_internal(target, true, on_change);
+    }
+
+    fn spawn_internal<F, Fut>(self, target: &'static str, reconcile: bool, on_change: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<Duration>> + Send + 'static,
+    {
+        let paths = self.paths;
         let (tx, rx) = mpsc::channel(32);
-        let ready = Arc::new(tokio::sync::Barrier::new(2));
+        let ready = reconcile.then(|| Arc::new(tokio::sync::Barrier::new(2)));
 
         let _native_started = spawn_notify_watcher(paths.clone(), tx.clone(), target);
-        spawn_poll_watcher(
-            paths.clone(),
-            tx,
-            target,
-            self.poll_interval,
-            Some(Arc::clone(&ready)),
-        );
-        spawn_debouncer(paths, rx, callback, target, Some(Arc::clone(&ready)), true);
+        // Polling the content fingerprint closes gaps in native notifications.
+        spawn_poll_watcher(paths.clone(), tx, target, self.poll_interval, ready.clone());
+        spawn_debouncer(paths, rx, Arc::new(on_change), target, ready, reconcile);
     }
 }
 
@@ -205,7 +219,7 @@ fn spawn_debouncer<F, Fut>(
     initial_reconcile: bool,
 ) where
     F: Fn() -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
+    Fut: std::future::Future<Output = Option<Duration>> + Send + 'static,
 {
     tokio::spawn(async move {
         // Fingerprints catch spurious events the kind filter lets through.
@@ -214,18 +228,43 @@ fn spawn_debouncer<F, Fut>(
             ready.wait().await;
         }
 
-        if initial_reconcile {
+        let mut retry_at = if initial_reconcile {
             tracing::info!(
                 event = "file_change_detected",
                 rotation.target = target,
                 source = "startup",
                 "reconciling watched file after watcher initialization"
             );
-            callback().await;
-        }
+            callback().await.map(|delay| Instant::now() + delay)
+        } else {
+            None
+        };
 
-        while rx.recv().await.is_some() {
-            while matches!(tokio::time::timeout(DEBOUNCE, rx.recv()).await, Ok(Some(_))) {}
+        loop {
+            let event = match retry_at {
+                Some(deadline) => tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => {
+                        retry_at = callback().await.map(|delay| Instant::now() + delay);
+                        continue;
+                    }
+                    event = rx.recv() => event,
+                },
+                None => rx.recv().await,
+            };
+            if event.is_none() {
+                break;
+            }
+            loop {
+                let quiet_until = Instant::now() + DEBOUNCE;
+                let deadline = retry_at.map_or(quiet_until, |retry| retry.min(quiet_until));
+                if !matches!(
+                    tokio::time::timeout_at(deadline, rx.recv()).await,
+                    Ok(Some(_))
+                ) {
+                    break;
+                }
+            }
 
             let current = fingerprint_all(&paths).await;
             if current == last_fingerprints {
@@ -245,8 +284,7 @@ fn spawn_debouncer<F, Fut>(
                 paths = ?paths,
                 "watched secret file changed"
             );
-            let callback = callback.clone();
-            callback().await;
+            retry_at = callback().await.map(|delay| Instant::now() + delay);
         }
     });
 }
@@ -438,6 +476,7 @@ mod tests {
                 let seen = seen.clone();
                 async move {
                     seen.fetch_add(1, Ordering::SeqCst);
+                    None
                 }
             }),
             "test",
@@ -484,6 +523,7 @@ mod tests {
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         active.fetch_sub(1, Ordering::SeqCst);
                         completed.fetch_add(1, Ordering::SeqCst);
+                        None
                     }
                 }
             }),
@@ -524,6 +564,7 @@ mod tests {
                 let seen = seen.clone();
                 async move {
                     seen.fetch_add(1, Ordering::SeqCst);
+                    None
                 }
             }),
             "test",
@@ -557,6 +598,7 @@ mod tests {
                 let seen = seen.clone();
                 async move {
                     seen.fetch_add(1, Ordering::SeqCst);
+                    None
                 }
             }),
             "test",

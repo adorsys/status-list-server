@@ -470,11 +470,10 @@ extended key usage, and remove any stale `APP_SERVER__CERT__EKU` override. For a
 self-signed certificate, add `-addext keyUsage=digitalSignature -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45` to
 `openssl req -x509`, or use `demo/generate-dev-cert.py`.
 
-If a mounted signing chain was rejected because a certificate was not yet valid,
-wait until all certificates in the replacement chain are within their validity
-periods, then restart the affected pods before the previous chain expires.
-The file watcher retries only when the watched files change again, so reaching
-`notBefore` alone does not activate the replacement chain.
+If a mounted signing chain is rejected because a certificate is not yet valid,
+the watcher keeps the active signer and re-reads the mounted certificate and
+key when the latest `notBefore` in the replacement chain is reached. The
+replacement must pass validation before it becomes active.
 
 **Prevention:** Check the extended key usage of a new certificate before writing it to the
 mount or store.

@@ -80,7 +80,7 @@ use crate::outbound::cache::{CachingCredentialRepo, DisabledStatusListCache, Mok
 #[cfg(feature = "acme")]
 use crate::outbound::cert::AcmeCertificateProvider;
 #[cfg(not(feature = "acme"))]
-use crate::outbound::cert::ReloadingCertificateProvider;
+use crate::outbound::cert::{CertificateNotYetValid, ReloadingCertificateProvider};
 #[cfg(all(feature = "gcp", not(feature = "vault")))]
 use crate::outbound::gcp_secret::GcpSecretManagerClient;
 #[cfg(feature = "memory")]
@@ -276,7 +276,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
         ],
         Duration::from_secs(config.watcher.poll_interval_secs),
     )
-    .spawn(TARGET_TOKEN_SIGNING_KEY, move || {
+    .spawn_with_retry(TARGET_TOKEN_SIGNING_KEY, move || {
         let provider = provider.clone();
         let certificate_path = certificate_path.clone();
         let signing_key_path = signing_key_path.clone();
@@ -297,6 +297,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
                         rotation.target = TARGET_TOKEN_SIGNING_KEY,
                         "token signing material rotation succeeded"
                     );
+                    None
                 }
                 Err(err) => {
                     record_rotation(TARGET_TOKEN_SIGNING_KEY, false);
@@ -306,6 +307,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
                         error = %err,
                         "token signing material rotation failed"
                     );
+                    CertificateNotYetValid::retry_delay(&err)
                 }
             }
         }
@@ -1991,6 +1993,13 @@ mod general_tests {
     /// Static certificate modes require the configured status-signing EKU.
     #[cfg(not(feature = "acme"))]
     fn status_signing_certified_key() -> rcgen::CertifiedKey<rcgen::KeyPair> {
+        status_signing_certified_key_from(time::OffsetDateTime::UNIX_EPOCH)
+    }
+
+    #[cfg(not(feature = "acme"))]
+    fn status_signing_certified_key_from(
+        not_before: time::OffsetDateTime,
+    ) -> rcgen::CertifiedKey<rcgen::KeyPair> {
         let signing_key = rcgen::KeyPair::generate().expect("generate test key");
         let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .expect("certificate parameters");
@@ -1998,10 +2007,89 @@ mod general_tests {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(vec![
             1, 3, 6, 1, 5, 5, 7, 3, 45,
         ])];
+        params.not_before = not_before;
         let cert = params
             .self_signed(&signing_key)
             .expect("generate test cert");
         rcgen::CertifiedKey { cert, signing_key }
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn signing_rotation_activates_future_chain_without_another_write() {
+        use crate::domain::ports::CertificateProvider;
+
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let dir = tempfile::tempdir().expect("signing mount");
+        let cert_path = dir.path().join("tls.crt");
+        let key_path = dir.path().join("tls.key");
+        let cert_path = cert_path.to_str().expect("certificate path");
+        let key_path = key_path.to_str().expect("key path");
+        let config = AppConfig::load_from_overrides(&[
+            ("APP_SERVER__CERT__STORE__CERTIFICATE_PATH", cert_path),
+            ("APP_SERVER__CERT__STORE__SIGNING_KEY_PATH", key_path),
+            ("APP_WATCHER__POLL_INTERVAL_SECS", "1"),
+        ])
+        .expect("file signer config");
+        let initial = status_signing_certified_key();
+        tokio::fs::write(cert_path, initial.cert.pem())
+            .await
+            .expect("mount initial chain");
+        tokio::fs::write(key_path, initial.signing_key.serialize_pem())
+            .await
+            .expect("mount initial key");
+        let provider = ReloadingCertificateProvider::from_files(
+            cert_path.into(),
+            key_path.into(),
+            &config.server.cert.eku,
+        )
+        .await
+        .expect("load initial signer");
+        let initial_material = provider.signing_material().await.expect("initial material");
+        spawn_cert_rotation(config, provider.clone());
+        let active = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let material = provider.signing_material().await.expect("active material");
+                if !Arc::ptr_eq(&initial_material, &material) {
+                    break material;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("watcher reconciles initial files");
+
+        let replacement = status_signing_certified_key_from(
+            time::OffsetDateTime::now_utc() + time::Duration::seconds(4),
+        );
+        let key = replacement.signing_key.serialize_pem();
+        let expected = crate::utils::crypto::SigningKey::from_pem(&key).expect("replacement key");
+        tokio::fs::write(cert_path, replacement.cert.pem())
+            .await
+            .expect("mount future chain");
+        tokio::fs::write(key_path, key)
+            .await
+            .expect("mount matching key");
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(Arc::ptr_eq(
+            &active,
+            &provider
+                .signing_material()
+                .await
+                .expect("retain previous signer")
+        ));
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                let material = provider.signing_material().await.expect("signing material");
+                if material.signing_key.public_key_bytes() == expected.public_key_bytes() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("future replacement activates without another mount update");
     }
 
     #[test]

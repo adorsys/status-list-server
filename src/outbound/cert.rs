@@ -133,7 +133,6 @@ impl InlineCertificateProvider {
         let chain = parse_pem_chain(&cert_pem)?;
         let signing_key_pem = SecretString::from(signing_key_pem);
         let validated = validate_file_chain(&chain, &signing_key_pem, &required_eku)?;
-        ensure_not_expired(validated.expires_at)?;
         let certificate_chain = encode_chain(&chain);
         Ok(Self {
             material: Arc::new(SigningMaterial::new(
@@ -166,7 +165,6 @@ async fn load_and_validate_signing_material(
     let signing_key_pem = read_private_key(key_path).await?;
     let chain = parse_pem_chain(&cert_pem)?;
     let validated = validate_file_chain(&chain, &signing_key_pem, required_eku)?;
-    ensure_not_expired(validated.expires_at)?;
     Ok(ActiveSigningMaterial {
         material: Arc::new(SigningMaterial::new(
             Some(encode_chain(&chain)),
@@ -289,6 +287,25 @@ fn pem_chain_to_base64_der(cert_pem: &str) -> Result<Vec<String>, StatusListErro
     parse_pem_chain(cert_pem).map(|chain| encode_chain(&chain))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("signing certificate is not valid before {0}")]
+pub(crate) struct CertificateNotYetValid(time::OffsetDateTime);
+
+#[cfg(not(feature = "acme"))]
+impl CertificateNotYetValid {
+    pub(crate) fn retry_delay(error: &StatusListError) -> Option<std::time::Duration> {
+        let StatusListError::Backend(source) = error else {
+            return None;
+        };
+        let not_before = source.downcast_ref::<Self>()?.0;
+        Some(
+            (not_before - time::OffsetDateTime::now_utc())
+                .try_into()
+                .unwrap_or_default(),
+        )
+    }
+}
+
 struct ValidatedFileChain<'a> {
     key: SigningKey,
     expires_at: i64,
@@ -300,7 +317,6 @@ fn validate_file_chain<'a>(
     key_pem: &SecretString,
     required_eku: &ObjectIdentifier,
 ) -> Result<ValidatedFileChain<'a>, StatusListError> {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let mut certificates = chain.iter().map(|pem| {
         let (remaining, certificate) =
             x509_parser::parse_x509_certificate(&pem.contents).map_err(invalid_data)?;
@@ -309,12 +325,6 @@ fn validate_file_chain<'a>(
                 "certificate chain entry has trailing DER data",
             ));
         }
-        let not_before = certificate.validity().not_before;
-        if not_before.timestamp() > now {
-            return Err(invalid_data(format!(
-                "signing certificate is not valid before {not_before}"
-            )));
-        }
         Ok(certificate)
     });
     let leaf = certificates
@@ -322,9 +332,18 @@ fn validate_file_chain<'a>(
         .ok_or_else(|| invalid_data("certificate chain is empty"))??;
     let key = match_signing_key(&leaf, key_pem.expose_secret())?;
     ensure_signing_usage(&leaf, required_eku)?;
+    let mut not_before = leaf.validity().not_before;
     let mut expires_at = leaf.validity().not_after.timestamp();
     for certificate in certificates {
-        expires_at = expires_at.min(certificate?.validity().not_after.timestamp());
+        let certificate = certificate?;
+        not_before = not_before.max(certificate.validity().not_before);
+        expires_at = expires_at.min(certificate.validity().not_after.timestamp());
+    }
+    ensure_not_expired(expires_at)?;
+    if not_before.timestamp() > time::OffsetDateTime::now_utc().unix_timestamp() {
+        return Err(StatusListError::Backend(Box::new(CertificateNotYetValid(
+            not_before.to_datetime(),
+        ))));
     }
     Ok(ValidatedFileChain {
         key,
@@ -360,12 +379,7 @@ pub async fn check_signing_preflight(
             "signing Secret must contain the leaf and one intermediate",
         ));
     };
-    let ValidatedFileChain {
-        key,
-        expires_at,
-        leaf,
-    } = validate_file_chain(&chain, &key, &PURPOSE)?;
-    ensure_not_expired(expires_at)?;
+    let ValidatedFileChain { key, leaf, .. } = validate_file_chain(&chain, &key, &PURPOSE)?;
     let spki_algorithm = &leaf.public_key().algorithm;
     if key.algorithm() != SigningAlgorithm::Es256
         || spki_algorithm.algorithm != OID_KEY_TYPE_EC_PUBLIC_KEY
