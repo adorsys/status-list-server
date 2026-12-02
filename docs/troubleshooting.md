@@ -448,7 +448,8 @@ writing it to the store/mount.
 **Root cause:** Builds without the `acme` feature require the leaf certificate (the first PEM
 block) to list the OID from `APP_SERVER__CERT__EKU`, by default id-kp-oauthStatusSigning
 (`1.3.6.1.5.5.7.3.45`). `anyExtendedKeyUsage` does not count. A certificate from Let's Encrypt
-or from a CA profile without this purpose is rejected. An `APP_SERVER__CERT__EKU` override
+or from a CA profile without this purpose is rejected. File-backed signing
+leaves also need `digitalSignature` and must omit `anyExtendedKeyUsage`. An `APP_SERVER__CERT__EKU` override
 naming another purpose, such as `1,3,6,1,5,5,7,3,30` (id-kp-bgpsec-router), makes the server
 require that purpose instead, so a status-signing leaf is rejected. A failed reload keeps the
 previous certificate until it expires.
@@ -461,7 +462,7 @@ openssl x509 -in tls.crt -noout -ext extendedKeyUsage
 
 **Fix:** Issue the signing certificate from a CA profile that adds `1.3.6.1.5.5.7.3.45` to the
 extended key usage, and remove any stale `APP_SERVER__CERT__EKU` override. For a local
-self-signed certificate, add `-addext "extendedKeyUsage=1.3.6.1.5.5.7.3.45"` to
+self-signed certificate, add `-addext keyUsage=digitalSignature -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45` to
 `openssl req -x509`, or use `demo/generate-dev-cert.py`.
 
 **Prevention:** Check the extended key usage of a new certificate before writing it to the

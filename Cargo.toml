@@ -95,6 +95,7 @@ der = { version = "0.8", features = ["alloc"] }
 coset = "0.4"
 instant-acme = { version = "0.8", optional = true }
 rustls = "0.23"
+webpki = { package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"] }
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = "1.15"
 secrecy = { version = "0.10", features = ["serde"] }
@@ -195,7 +196,7 @@ features = ["connection-manager", "tokio-rustls-comp"]
 optional = true
 
 [dev-dependencies]
-rcgen = { version = "0.14", features = ["pem"] }
+rcgen = { version = "0.14", features = ["pem", "aws_lc_rs"] }
 wiremock = "0.6"
 tempfile = "3"
 

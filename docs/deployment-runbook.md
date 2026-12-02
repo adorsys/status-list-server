@@ -1119,13 +1119,16 @@ Set `tokenSigningCertificate.duration` to a 30–90 day lifetime and
 `tokenSigningCertificate.renewBefore` to a shorter renewal lead. For example,
 a 60-day leaf with a 30-day renewal lead uses `1440h` and `720h`.
 Set the `slo.certExpiry*` thresholds to page within the remaining recovery
-window and alert separately on intermediate expiry.
+window. The file-backed expiry gauge tracks the earliest expiry in the mounted
+bundle, including the intermediate.
 
 Tagged deployments require the approved root PEM at
 `docs/trust/adorsys-status-list-root.pem` and an infrastructure-managed
 Certificate with the same name as the signing Secret. The Certificate must
 be ready for its current generation. Before switching pods, a short-lived
-Job checks the chain, DNS SAN, signing purpose, and key match. The deploy
+Job runs `check-signing` in the same digest-pinned, attested server image as the
+rollout. It verifies the two-certificate chain against the approved root, the
+exact public DNS SAN, the signing purpose, and the matching P-256 key. The deploy
 role needs access to read the Certificate, create and read the Job, and
 read the verifier pod's logs.
 

@@ -436,6 +436,39 @@ tests:
       - eval_time: 400m
         alertname: CertRenewalErrorBudgetCritical
         exp_alerts: []
+  - name: signing-certificate-rotation-rejected
+    interval: 1m
+    input_series:
+      - series: credential_rotation_total{otel_scope_name="status-list-server",namespace="ns1",target="token_signing_key",outcome="failure"}
+        values: '0 0 1x70'
+      - series: credential_rotation_total{otel_scope_name="status-list-server",namespace="ns1",target="token_signing_key",outcome="success"}
+        values: '0+1x72'
+      - series: credential_rotation_total{otel_scope_name="status-list-server",namespace="ns1",target="database",outcome="failure"}
+        values: '0+1x72'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SigningCertificateRotationRejected
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SigningCertificateRotationRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warn
+              team: statuslist
+              service: status-list-server
+              sli: cert_renewal
+              otel_scope_name: status-list-server
+              namespace: ns1
+              target: token_signing_key
+              outcome: failure
+            exp_annotations:
+              summary: Signing certificate rotation rejected
+              description: Check the signing Secret and the application rotation logs.
+              runbook_url: https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/cert-renewal.md
+      - eval_time: 70m
+        alertname: SigningCertificateRotationRejected
+        exp_alerts: []
+
   - interval: 1m
     input_series:
       - series: issuer_registry_reload_failed{otel_scope_name="status-list-server",namespace="ns1"}

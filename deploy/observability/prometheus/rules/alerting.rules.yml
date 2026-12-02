@@ -230,6 +230,17 @@ groups:
           runbook_url: "https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/token-generation.md"
           dashboard_url: "http://localhost:3000/d/status-list-slo"
 
+      - alert: SigningCertificateRotationRejected
+        expr: increase(credential_rotation_total{otel_scope_name="status-list-server",target="token_signing_key",outcome="failure"}[1h]) > 0
+        labels:
+          severity: warn
+          team: statuslist
+          service: status-list-server
+          sli: cert_renewal
+        annotations:
+          summary: "Signing certificate rotation rejected"
+          description: "Check the signing Secret and the application rotation logs."
+          runbook_url: "https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/cert-renewal.md"
       # rate() over rare renewals is mostly NaN, so watch the expiry gauge instead.
       # Warn at 14 days left, page at 7.
       - alert: CertRenewalFailures

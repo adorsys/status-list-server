@@ -30,6 +30,9 @@ async fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("issuer-export") {
         return export_issuers(&args[1..]).await;
     }
+    if args.first().map(String::as_str) == Some("check-signing") {
+        return check_signing(&args[1..]).await;
+    }
     let config = AppConfig::load()?;
     if args.first().map(String::as_str) == Some("list-quota") {
         let action = args.get(1).map(String::as_str).unwrap_or_default();
@@ -106,6 +109,28 @@ async fn main() -> Result<()> {
 
     http_server.run(shutdown_rx).await?;
     Ok(())
+}
+
+#[cfg(not(feature = "acme"))]
+async fn check_signing(args: &[String]) -> Result<()> {
+    let [mount, hostname] = args else {
+        return Err(eyre!(
+            "usage: status-list-server check-signing <secret-mount> <public-hostname>"
+        ));
+    };
+    let root = std::env::var("SIGNING_ROOT_PEM")?;
+    status_list_server::outbound::cert::check_signing_preflight(
+        std::path::Path::new(mount),
+        &root,
+        hostname,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(feature = "acme")]
+async fn check_signing(_args: &[String]) -> Result<()> {
+    Err(eyre!("check-signing requires a filesystem signing build"))
 }
 
 fn list_quota_ids(args: &[String]) -> Result<Vec<String>> {

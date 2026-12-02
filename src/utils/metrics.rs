@@ -161,6 +161,17 @@ fn rotation_metrics() -> RotationMetrics {
     })
 }
 
+#[cfg(not(feature = "acme"))]
+pub(crate) fn init_signing_rotation_failure_counter() {
+    rotation_metrics().total.add(
+        0,
+        &[
+            KeyValue::new("target", TARGET_TOKEN_SIGNING_KEY),
+            KeyValue::new("outcome", "failure"),
+        ],
+    );
+}
+
 pub(crate) fn record_rotation(target: &'static str, success: bool) {
     let instruments = rotation_metrics();
     let outcome = if success { "success" } else { "failure" };

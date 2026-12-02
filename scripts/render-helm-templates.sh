@@ -212,8 +212,10 @@ fi
 if grep -q 'name: AWS_SHARED_CREDENTIALS_FILE' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not mount AWS signer credentials"; exit 1
 fi
-# fscert signs from a file, so no ACME cert env may render (STORE__* paths are the file-backed settings it needs).
-if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|EKU|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
+if ! grep -A1 'name: APP_SERVER__CERT__EKU$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "1,3,6,1,5,5,7,3,45"'; then
+  echo "ERROR: Datev staging must render the status-signing EKU"; exit 1
+fi
+if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not render ACME certificate env"; exit 1
 fi
 helm template status-list-server "$CHART_DIR" \

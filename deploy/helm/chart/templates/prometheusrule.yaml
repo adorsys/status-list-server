@@ -252,6 +252,18 @@ spec:
             description: 'namespace {{ `{{ $labels.namespace }}` }}: remaining token generation error budget is {{ `{{ $value | humanizePercentage }}` }}'
             runbook_url: "https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/token-generation.md"
             dashboard_url: {{ .Values.alerting.dashboardUrl | default "http://localhost:3000/d/status-list-slo" | quote }}
+        - alert: SigningCertificateRotationRejected
+          expr: increase(credential_rotation_total{otel_scope_name="status-list-server",target="token_signing_key",outcome="failure",namespace="{{ .Release.Namespace }}"}[1h]) > 0
+          labels:
+            severity: warn
+            team: statuslist
+            service: status-list-server
+            namespace: {{ .Release.Namespace | quote }}
+            sli: cert_renewal
+          annotations:
+            summary: "Signing certificate rotation rejected"
+            description: 'namespace {{ `{{ $labels.namespace }}` }}: Check the signing Secret and the application rotation logs.'
+            runbook_url: "https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/cert-renewal.md"
         - alert: CertRenewalFailures
           expr: cert_time_to_expiry_seconds{otel_scope_name="status-list-server",namespace="{{ .Release.Namespace }}"} <= {{ .Values.slo.certExpiryWarnSeconds }}
           for: 30m

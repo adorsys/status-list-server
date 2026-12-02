@@ -269,6 +269,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
         return;
     };
 
+    crate::utils::metrics::init_signing_rotation_failure_counter();
     FileWatcher::new(
         vec![
             certificate_path.clone().into(),
@@ -1994,6 +1995,7 @@ mod general_tests {
         let signing_key = rcgen::KeyPair::generate().expect("generate test key");
         let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .expect("certificate parameters");
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(vec![
             1, 3, 6, 1, 5, 5, 7, 3, 45,
         ])];

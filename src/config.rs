@@ -944,7 +944,7 @@ pub struct CertConfig {
     pub organization: Option<String>,
     /// Extended Key Usage OID as its arcs, by default id-kp-oauthStatusSigning
     /// (1.3.6.1.5.5.7.3.45). ACME builds request it in the CSR; other builds
-    /// reject a signing leaf certificate that does not carry it.
+    /// require it and digitalSignature on the signing leaf and reject anyExtendedKeyUsage.
     #[serde(deserialize_with = "deserialize_vec_from_string_or_vec")]
     #[serde(default)]
     pub eku: Vec<u64>,
