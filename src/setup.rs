@@ -269,7 +269,6 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
         return;
     };
 
-    crate::utils::metrics::init_signing_rotation_failure_counter();
     FileWatcher::new(
         vec![
             certificate_path.clone().into(),

@@ -253,7 +253,10 @@ spec:
             runbook_url: "https://github.com/adorsys/status-list-server/blob/develop/deploy/observability/runbooks/token-generation.md"
             dashboard_url: {{ .Values.alerting.dashboardUrl | default "http://localhost:3000/d/status-list-slo" | quote }}
         - alert: SigningCertificateRotationRejected
-          expr: increase(credential_rotation_total{otel_scope_name="status-list-server",target="token_signing_key",outcome="failure",namespace="{{ .Release.Namespace }}"}[1h]) > 0
+          expr: |
+            credential_rotation_last_failure_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key",namespace="{{ .Release.Namespace }}"}
+            unless (credential_rotation_last_success_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key",namespace="{{ .Release.Namespace }}"} >=
+              credential_rotation_last_failure_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key",namespace="{{ .Release.Namespace }}"})
           labels:
             severity: warn
             team: statuslist

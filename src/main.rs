@@ -111,7 +111,6 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(feature = "acme"))]
 async fn check_signing(args: &[String]) -> Result<()> {
     let [mount, hostname] = args else {
         return Err(eyre!(
@@ -126,11 +125,6 @@ async fn check_signing(args: &[String]) -> Result<()> {
     )
     .await?;
     Ok(())
-}
-
-#[cfg(feature = "acme")]
-async fn check_signing(_args: &[String]) -> Result<()> {
-    Err(eyre!("check-signing requires a filesystem signing build"))
 }
 
 fn list_quota_ids(args: &[String]) -> Result<Vec<String>> {

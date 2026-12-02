@@ -36,6 +36,7 @@ pub(crate) const CERT_TIME_TO_EXPIRY_METRIC: &str = "cert_time_to_expiry_seconds
 struct RotationMetrics {
     total: Counter<u64>,
     last_success_timestamp: Gauge<f64>,
+    last_failure_timestamp: Gauge<f64>,
 }
 
 #[derive(Clone)]
@@ -157,19 +158,13 @@ fn rotation_metrics() -> RotationMetrics {
                 .with_description("Unix timestamp of the last successful credential rotation.")
                 .with_unit("s")
                 .build(),
+            last_failure_timestamp: meter
+                .f64_gauge("credential_rotation_last_failure_timestamp")
+                .with_description("Unix timestamp of the last failed credential rotation.")
+                .with_unit("s")
+                .build(),
         }
     })
-}
-
-#[cfg(not(feature = "acme"))]
-pub(crate) fn init_signing_rotation_failure_counter() {
-    rotation_metrics().total.add(
-        0,
-        &[
-            KeyValue::new("target", TARGET_TOKEN_SIGNING_KEY),
-            KeyValue::new("outcome", "failure"),
-        ],
-    );
 }
 
 pub(crate) fn record_rotation(target: &'static str, success: bool) {
@@ -182,15 +177,16 @@ pub(crate) fn record_rotation(target: &'static str, success: bool) {
 
     instruments.total.add(1, &attrs);
 
-    if success {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or_default();
-        instruments
-            .last_success_timestamp
-            .record(timestamp, &[KeyValue::new("target", target)]);
-    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or_default();
+    let gauge = if success {
+        &instruments.last_success_timestamp
+    } else {
+        &instruments.last_failure_timestamp
+    };
+    gauge.record(timestamp, &[KeyValue::new("target", target)]);
 }
 
 pub(crate) type InstrumentSlot<T> = OnceLock<Mutex<Option<(u64, T)>>>;
@@ -595,7 +591,8 @@ mod tests {
             .expect("tokio runtime")
             .block_on(metrics_handler(registry));
         assert!(rendered.contains("credential_rotation_total"));
-        assert!(rendered.contains("credential_rotation_last_success_timestamp"));
+        assert!(rendered.contains("credential_rotation_last_success_timestamp_seconds{"));
+        assert!(rendered.contains("credential_rotation_last_failure_timestamp_seconds{"));
         assert!(rendered.contains("target=\"token_signing_key\""));
         assert!(rendered.contains("outcome=\"success\""));
         assert!(rendered.contains("outcome=\"failure\""));

@@ -3,17 +3,13 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 #[cfg(not(feature = "acme"))]
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-#[cfg(not(feature = "acme"))]
 use der::Decode;
 #[cfg(not(feature = "acme"))]
 use opentelemetry::{global, metrics::ObservableGauge};
-#[cfg(not(feature = "acme"))]
 use pkcs8::ObjectIdentifier;
-#[cfg(not(feature = "acme"))]
 use secrecy::{ExposeSecret, SecretString};
 use std::sync::Arc;
 use x509_parser::certificate::X509Certificate;
-#[cfg(not(feature = "acme"))]
 use x509_parser::oid_registry::OID_X509_EXT_EXTENDED_KEY_USAGE;
 
 use crate::domain::{
@@ -183,7 +179,6 @@ fn invalid_data(err: impl std::fmt::Display) -> StatusListError {
     )))
 }
 
-#[cfg(not(feature = "acme"))]
 pub(crate) fn ensure_not_expired(expires_at: i64) -> Result<(), StatusListError> {
     if expires_at <= time::OffsetDateTime::now_utc().unix_timestamp() {
         let when = time::OffsetDateTime::from_unix_timestamp(expires_at).map_err(invalid_data)?;
@@ -212,11 +207,8 @@ fn parse_required_eku(arcs: &[u64]) -> Result<ObjectIdentifier, StatusListError>
     Ok(oid)
 }
 
-/// Checks the leaf, the first certificate in the PEM. The leaf must list the
-/// purpose itself: anyExtendedKeyUsage does not count, because the Status
-/// List draft delegates signing authority through this KeyPurposeId. ACME
-/// builds skip the check since public ACME CAs cannot issue it.
-#[cfg(not(feature = "acme"))]
+/// Requires the configured purpose and digitalSignature on the signing leaf.
+/// Rejects anyExtendedKeyUsage to keep the signing delegation scoped.
 fn ensure_signing_usage(
     certificate: &X509Certificate<'_>,
     required: &ObjectIdentifier,
@@ -253,7 +245,6 @@ fn ensure_signing_usage(
     Ok(())
 }
 
-#[cfg(not(feature = "acme"))]
 async fn read_private_key(
     path: impl AsRef<std::path::Path>,
 ) -> Result<SecretString, StatusListError> {
@@ -263,25 +254,18 @@ async fn read_private_key(
         .map_err(|err| StatusListError::Backend(Box::new(err)))
 }
 
-#[cfg(not(feature = "acme"))]
 fn parse_pem_chain(cert_pem: &str) -> Result<Vec<x509_parser::pem::Pem>, StatusListError> {
-    let mut chain = Vec::new();
-    let mut rest = cert_pem.as_bytes().trim_ascii_start();
-    while !rest.is_empty() {
-        if !rest.starts_with(b"-----BEGIN CERTIFICATE-----") {
-            return Err(invalid_data(
-                "certificate chain contains a non-certificate PEM block",
-            ));
-        }
-        let (remaining, pem) = x509_parser::pem::parse_x509_pem(rest).map_err(invalid_data)?;
-        if pem.label != "CERTIFICATE" {
-            return Err(invalid_data(
-                "certificate chain contains a non-certificate PEM block",
-            ));
-        }
-        chain.push(pem);
-        rest = remaining.trim_ascii_start();
-    }
+    let chain = x509_parser::pem::Pem::iter_from_buffer(cert_pem.as_bytes())
+        .map(|pem| {
+            let pem = pem.map_err(invalid_data)?;
+            if pem.label != "CERTIFICATE" {
+                return Err(invalid_data(
+                    "certificate chain contains a non-certificate PEM block",
+                ));
+            }
+            Ok(pem)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if chain.is_empty() {
         return Err(invalid_data("certificate chain is empty"));
     }
@@ -301,14 +285,12 @@ fn pem_chain_to_base64_der(cert_pem: &str) -> Result<Vec<String>, StatusListErro
     parse_pem_chain(cert_pem).map(|chain| encode_chain(&chain))
 }
 
-#[cfg(not(feature = "acme"))]
 struct ValidatedFileChain<'a> {
     key: SigningKey,
     expires_at: i64,
     leaf: X509Certificate<'a>,
 }
 
-#[cfg(not(feature = "acme"))]
 fn validate_file_chain<'a>(
     chain: &'a [x509_parser::pem::Pem],
     key_pem: &SecretString,
@@ -341,7 +323,6 @@ fn validate_file_chain<'a>(
 }
 
 /// Validate the staged EKS signing Secret without initializing the server.
-#[cfg(not(feature = "acme"))]
 pub async fn check_signing_preflight(
     mount: &std::path::Path,
     approved_root_pem: &str,
@@ -879,6 +860,8 @@ mod tests {
         let key_path = dir.path().join("tls.key");
         let (first_cert, first_key) = matching_cert_and_key();
         let (second_cert, second_key) = matching_cert_and_key();
+        let first_cert = format!("Bag Attributes\nsubject=CN=localhost\n{first_cert}");
+        let second_cert = format!("Bag Attributes\nissuer=CN=localhost\n{second_cert}");
         tokio::fs::write(&cert_path, first_cert)
             .await
             .expect("write cert");
@@ -1081,7 +1064,7 @@ mod tests {
         assert!(error.to_string().contains("anyExtendedKeyUsage"));
     }
 
-    #[cfg(not(feature = "acme"))]
+    #[cfg(any(unix, not(feature = "acme")))]
     fn signing_ca(
         name: &str,
         expires: time::OffsetDateTime,
@@ -1092,6 +1075,12 @@ mod tests {
             .distinguished_name
             .push(rcgen::DnType::CommonName, name);
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        if parent.is_some() {
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+            params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(
+                STATUS_SIGNING_EKU.to_vec(),
+            )];
+        }
         params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
         params.not_after = expires;
         let key = rcgen::KeyPair::generate().expect("generate CA key");
@@ -1103,10 +1092,10 @@ mod tests {
         (rcgen::Issuer::new(params, key), cert.pem())
     }
 
-    #[cfg(all(not(feature = "acme"), unix))]
+    #[cfg(unix)]
     #[tokio::test]
     async fn signing_preflight_enforces_eks_profile() {
-        let dir = TempDir::new();
+        let dir = tempfile::tempdir().expect("create Secret mount");
         let snapshot = dir.path().join("generation");
         std::fs::create_dir(&snapshot).expect("create generation");
         std::os::unix::fs::symlink(&snapshot, dir.path().join("..data")).expect("project Secret");

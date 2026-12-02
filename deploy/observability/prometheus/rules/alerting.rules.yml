@@ -231,7 +231,10 @@ groups:
           dashboard_url: "http://localhost:3000/d/status-list-slo"
 
       - alert: SigningCertificateRotationRejected
-        expr: increase(credential_rotation_total{otel_scope_name="status-list-server",target="token_signing_key",outcome="failure"}[1h]) > 0
+        expr: |
+          credential_rotation_last_failure_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key"}
+          unless (credential_rotation_last_success_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key"} >=
+            credential_rotation_last_failure_timestamp_seconds{otel_scope_name="status-list-server",target="token_signing_key"})
         labels:
           severity: warn
           team: statuslist

@@ -2,8 +2,8 @@
 
 Alerts:
 
-- `SigningCertificateRotationRejected` (severity=warn) fires when the app
-  records a signing-key rotation failure in the past hour.
+- `SigningCertificateRotationRejected` (severity=warn) fires while the latest
+  signing-key rotation attempt on a running pod is a failure.
 - `CertRenewalFailures` (severity=warn) — fires when the certificate expires
   within 14 days (`cert_time_to_expiry_seconds <= 14d`): renewal is not
   refreshing the certificate and there is runway to intervene.
