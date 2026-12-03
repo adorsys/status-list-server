@@ -605,7 +605,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn malformed_reload_keeps_last_known_good_material() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("tls.crt");
         let key_path = dir.path().join("tls.key");
@@ -656,7 +656,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn expired_reload_keeps_last_known_good_material() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("statuslist.crt");
         let key_path = dir.path().join("statuslist.key");
@@ -730,7 +730,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn expired_certificate_is_rejected_on_startup() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("statuslist.crt");
         let key_path = dir.path().join("statuslist.key");
@@ -854,7 +854,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_stops_signing_when_active_certificate_expires() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("tls.crt");
         let key_path = dir.path().join("tls.key");
@@ -881,7 +881,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn successful_reload_swaps_certificate_and_key_atomically() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("tls.crt");
         let key_path = dir.path().join("tls.key");
@@ -937,7 +937,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_exports_base64_der_chain_parts() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let cert_path = dir.path().join("tls.crt");
         let key_path = dir.path().join("tls.key");
@@ -1042,7 +1042,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn future_dated_reload_keeps_last_known_good_material() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let (cert, key) = matching_cert_and_key();
         let provider = load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
@@ -1126,7 +1126,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_rejects_certificate_without_extended_key_usage() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let (cert, key) = cert_and_key_with_usages(Vec::new());
 
@@ -1143,7 +1143,7 @@ mod tests {
     #[tokio::test]
     async fn filesystem_provider_rejects_certificate_with_only_other_usages() {
         use rcgen::ExtendedKeyUsagePurpose::{Any, ServerAuth};
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
 
         for usages in [vec![ServerAuth], vec![Any]] {
             let dir = TempDir::new();
@@ -1160,7 +1160,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_accepts_status_signing_among_other_usages() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let (cert, key) = cert_and_key_with_usages(vec![
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
@@ -1336,7 +1336,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_checks_the_leaf_not_the_intermediate() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let ca_key = rcgen::KeyPair::generate().expect("generate CA key");
         let mut ca_params = status_signing_params();
@@ -1361,7 +1361,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn reload_without_extended_key_usage_keeps_last_known_good_material() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = TempDir::new();
         let (cert, key) = matching_cert_and_key();
         let provider = load_from_files(&dir, &cert, &key, STATUS_SIGNING_EKU)
@@ -1407,7 +1407,7 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn filesystem_provider_rejects_invalid_configured_eku() {
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let (cert, key) = matching_cert_and_key();
 
         for eku in [&[][..], &[9, 1][..]] {

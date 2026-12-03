@@ -2019,7 +2019,7 @@ mod general_tests {
     async fn signing_rotation_activates_future_chain_without_another_write() {
         use crate::domain::ports::CertificateProvider;
 
-        let _metrics_guard = crate::utils::metrics::metrics_test_lock();
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
         let dir = tempfile::tempdir().expect("signing mount");
         let cert_path = dir.path().join("tls.crt");
         let key_path = dir.path().join("tls.key");

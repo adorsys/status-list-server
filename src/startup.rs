@@ -2266,17 +2266,13 @@ mod tests {
         assert!(parsed.is_loopback());
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn http_metrics_middleware_records_route_and_status() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
@@ -2356,17 +2352,13 @@ mod tests {
         );
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn http_metrics_listener_label_is_not_unknown() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let telemetry = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
@@ -2423,18 +2415,14 @@ mod tests {
         );
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn panicking_handler_records_5xx_metric() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
         use tower_http::catch_panic::CatchPanicLayer;
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,

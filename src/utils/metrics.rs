@@ -19,7 +19,7 @@ use crate::config::TelemetryConfig;
 use crate::domain::models::tier::{IssuerTier, IssuerUsage};
 
 #[cfg(test)]
-static METRICS_TEST_LOCK: Mutex<()> = Mutex::new(());
+static METRICS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Lets cached instrument handles notice a newly installed meter provider.
 static METER_PROVIDER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static ROTATION_METRICS: OnceLock<Mutex<Option<(u64, RotationMetrics)>>> = OnceLock::new();
@@ -139,10 +139,13 @@ pub(crate) fn cached_instruments<T: Clone>(
 }
 
 #[cfg(test)]
-pub(crate) fn metrics_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    METRICS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+pub(crate) fn metrics_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    METRICS_TEST_LOCK.blocking_lock()
+}
+
+#[cfg(test)]
+pub(crate) async fn metrics_test_lock_async() -> tokio::sync::MutexGuard<'static, ()> {
+    METRICS_TEST_LOCK.lock().await
 }
 
 fn rotation_metrics() -> RotationMetrics {

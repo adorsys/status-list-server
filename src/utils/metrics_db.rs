@@ -63,7 +63,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{TelemetryConfig, TelemetryEnvironment},
-        utils::metrics::{metrics_test_lock, setup_metrics},
+        utils::metrics::{metrics_test_lock, metrics_test_lock_async, setup_metrics},
     };
     use opentelemetry_sdk::Resource;
     use prometheus::{Encoder, Registry, TextEncoder};
@@ -103,7 +103,7 @@ mod tests {
 
     #[tokio::test]
     async fn time_query_records_duration_for_ok_and_err() {
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
