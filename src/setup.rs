@@ -427,7 +427,7 @@ pub async fn run_list_quota_command(
                 HashMap::new()
             };
             let changes =
-                list_quota::set_retired(&db, &ids, retired, &tiers, &registry_tiers).await?;
+                list_quota::set_retired(&db, ids, retired, &tiers, &registry_tiers).await?;
             let mut output = format!("{action}d {} status list(s)", changes.len());
             for change in changes {
                 output.push_str(&format!(
@@ -440,7 +440,7 @@ pub async fn run_list_quota_command(
         ListQuotaAction::Delete => {
             let deleted = list_quota::delete_retired(
                 &db,
-                &ids,
+                ids,
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 config.status_list.snapshot_retention_secs,
             )
