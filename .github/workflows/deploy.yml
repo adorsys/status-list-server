@@ -991,6 +991,22 @@ jobs:
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
+      - name: Preflight Gateway API permissions
+        run: |
+          set -euo pipefail
+          rendered=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" --namespace "$HELM_NAMESPACE" \
+              $HELM_VALUES_ARGS)
+          if grep -Eq '^kind: (HTTPRoute|BackendTrafficPolicy)$' <<< "$rendered"; then
+            for resource in httproutes.gateway.networking.k8s.io backendtrafficpolicies.gateway.envoyproxy.io; do
+              for verb in get list watch create update patch delete; do
+                if ! kubectl auth can-i "$verb" "$resource" -n "$HELM_NAMESPACE" | grep -qx yes; then
+                  echo "::error::Deploy role cannot $verb $resource in $HELM_NAMESPACE"
+                  exit 1
+                fi
+              done
+            done
+          fi
+
       - name: Prepare token-signing certificate before switching pods
         run: |
           set -euo pipefail
