@@ -10,10 +10,14 @@ opentelemetry-collector:
             app.kubernetes.io/instance: statuslist
       - namespaceSelector:
           matchLabels:
-            kubernetes.io/metadata.name: sandbox-portal
+            kubernetes.io/metadata.name: status-list-portal
         podSelector:
           matchLabels:
-            status-list-portal-telemetry: "true"
+            app.kubernetes.io/name: status-list-portal
+          matchExpressions:
+            - key: app.kubernetes.io/component
+              operator: In
+              values: [server, reminders]
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: monitoring

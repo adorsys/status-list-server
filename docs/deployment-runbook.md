@@ -1196,6 +1196,12 @@ repository-level GitHub Actions variable
 any other value, and the scheduled image scan reads the same repository-level
 variable. The workflow uses short-lived AWS credentials through OIDC.
 
+Set the GitHub Actions variable `PORTAL_TELEMETRY_ENABLED` to `true` to apply
+the portal telemetry overlay after the release values. The setting takes effect
+on the next release tag. Leave it unset until the internal Prometheus OTLP
+receiver and the [portal exporter settings](observability.md#portal-metrics)
+are ready.
+
 The first `fscert` release boots in list-quota transition mode (the overlay sets
 `APP_LIMITS__LIST_QUOTA_TRANSITION=true`) so the pod starts across the
 non-rollback-safe list-quota and issuer-ownership migrations. Follow [Upgrading

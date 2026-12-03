@@ -49,11 +49,27 @@ The default `values.yaml` wires the collector's pipelines to real backends out o
 - **Logs** → `otlphttp/loki`, using `global.observability.loki.logsEndpoint` (default
   `http://loki-gateway.monitoring.svc.cluster.local/otlp/v1/logs`).
 - **Metrics** → `debug` only. The `/metrics` ServiceMonitor scrape is the authoritative SLI
-  path (see §4 and the cluster dependency notes), so metrics are deliberately not
-  remote-written over OTLP to avoid double ingestion.
+  path (see §4 and the cluster dependency notes) for status-list-server metrics.
 
 `debug` remains in the picture as development scaffolding (it prints telemetry to the
 collector's stdout); it is not a configured backend pipeline on its own.
+
+### Portal metrics
+
+The optional [portal telemetry overlay](../deploy/helm/chart/values-portal-telemetry.yaml)
+forwards portal metrics to the internal Prometheus OTLP receiver. Enable that
+receiver before deploying the overlay. Status List Server metrics continue to
+use the ServiceMonitor scrape.
+
+Configure the portal OTLP/HTTP metrics exporter to use
+`http://statuslist-opentelemetry-collector.statuslist.svc.cluster.local:4318/v1/metrics`.
+The Collector NetworkPolicy admits pods in the `status-list-portal` namespace
+with `app.kubernetes.io/name: status-list-portal` and
+`app.kubernetes.io/component` set to `server` or `reminders`, matching the
+admin API peer. The portal must keep the OpenTelemetry resource attribute
+`service.name=status-list-portal`. The Collector drops metrics with any other
+value from this pipeline. Verify that portal metrics arrive in Prometheus
+after deployment, since OTLP pushes do not produce a scrape `up` series.
 
 For production, use the supported `global.observability` endpoint overrides rather than
 replacing the whole collector config. Point the existing pipelines at your infrastructure by
