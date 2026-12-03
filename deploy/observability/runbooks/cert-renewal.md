@@ -38,8 +38,15 @@ kubectl get certificaterequests -n statuslist
 ```
 
 When `SigningCertificateRotationRejected` fires, look for
-`event="rotation_failed"` in the app logs. A message naming `lacks extended key usage` means the issuer produced a leaf without the
-configured `APP_SERVER__CERT__EKU` (by default id-kp-oauthStatusSigning,
+`event="rotation_failed"` in the app logs. A message naming `not valid before`
+means the replacement is waiting for its validity window. The app keeps the
+previous chain until its earliest expiry and retries the mounted chain at the
+reported time. The alert clears when the replacement activates. Wait for
+activation before restarting the pod. Startup rejects the mounted chain
+while any certificate in it is still future-dated.
+
+A message naming `lacks extended key usage` means the issuer produced a leaf
+without the configured `APP_SERVER__CERT__EKU` (by default id-kp-oauthStatusSigning,
 `1.3.6.1.5.5.7.3.45`). The app keeps signing with the previous chain until
 its earliest certificate expiry. Check the leaf that the Secret holds:
 

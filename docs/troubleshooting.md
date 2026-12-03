@@ -463,6 +463,7 @@ active until its earliest certificate expiry.
 
 ```bash
 openssl x509 -in tls.crt -noout -dates -ext extendedKeyUsage,keyUsage
+openssl storeutl -noout -text -certs tls.crt | grep -E 'Subject:|Not (Before|After)'
 ```
 
 **Fix:** Issue the signing certificate from a CA profile that adds `1.3.6.1.5.5.7.3.45` to the

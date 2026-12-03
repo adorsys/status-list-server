@@ -305,6 +305,9 @@ jobs:
       - name: Clippy Check
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+      - name: Clippy Check (fscert)
+        run: cargo clippy --all-targets --features postgres,redis -- -D warnings
+
   cargo-nextest:
     name: Cargo Nextest
     runs-on: ubuntu-latest
@@ -335,6 +338,12 @@ jobs:
 
       - name: Run Cargo Tests
         run: cargo nextest run --workspace --all-targets --all-features
+
+      # The fscert image builds without ACME, which the all-features run enables.
+      - name: Run fscert signing tests
+        run: >-
+          cargo nextest run --lib --features postgres,redis
+          -E 'test(outbound::cert::tests::) | test(setup::general_tests::signing_rotation_)'
 
   cargo-doc:
     name: Cargo Documentation
