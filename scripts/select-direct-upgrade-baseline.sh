@@ -9,7 +9,7 @@ fi
 
 baseline=$1
 latest=$2
-datev=$3
+deployment_baseline=$3
 released_tags=$4
 stable_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -20,23 +20,23 @@ stable_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 case "$baseline" in
   latest-final) tag=$latest ;;
   deployment-baseline)
-    [[ "$datev" =~ $stable_tag ]] || {
-      echo "::error::Set DATEV_BASELINE_TAG to the confirmed installed Datev final release tag." >&2
+    [[ "$deployment_baseline" =~ $stable_tag ]] || {
+      echo "::error::Set DEPLOYMENT_BASELINE_TAG to the confirmed installed deployment's final release tag." >&2
       exit 1
     }
-    [[ $(printf '%s\n%s\n' v1.2.0 "$datev" | LC_ALL=C sort -V | head -n 1) == v1.2.0 ]] || {
-      echo "::error::DATEV_BASELINE_TAG must be v1.2.0 or newer; older releases lack a resolvable fscert image and validated provenance." >&2
+    [[ $(printf '%s\n%s\n' v1.2.0 "$deployment_baseline" | LC_ALL=C sort -V | head -n 1) == v1.2.0 ]] || {
+      echo "::error::DEPLOYMENT_BASELINE_TAG must be v1.2.0 or newer; older releases lack a resolvable fscert image and validated provenance." >&2
       exit 1
     }
-    [[ $(printf '%s\n%s\n' "$latest" "$datev" | LC_ALL=C sort -V | tail -n 1) == "$latest" ]] || {
-      echo "::error::DATEV_BASELINE_TAG is newer than the latest final release." >&2
+    [[ $(printf '%s\n%s\n' "$latest" "$deployment_baseline" | LC_ALL=C sort -V | tail -n 1) == "$latest" ]] || {
+      echo "::error::DEPLOYMENT_BASELINE_TAG is newer than the latest final release." >&2
       exit 1
     }
-    grep -Fxq "$datev" <<< "$released_tags" || {
-      echo "::error::DATEV_BASELINE_TAG is not a released repository tag." >&2
+    grep -Fxq "$deployment_baseline" <<< "$released_tags" || {
+      echo "::error::DEPLOYMENT_BASELINE_TAG is not a released repository tag." >&2
       exit 1
     }
-    tag=$datev
+    tag=$deployment_baseline
     ;;
   *) echo "::error::Unknown direct-upgrade baseline: $baseline" >&2; exit 2 ;;
 esac

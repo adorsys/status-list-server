@@ -162,7 +162,7 @@ The normal promotion path is:
    disposable kind clusters, each with that deployment's profile. Both runs
    seed PostgreSQL before upgrading to the candidate chart and image.
    Migration or readiness failure blocks image tag promotion and production
-   deployment. A missing `DATEV_BASELINE_TAG` repository variable also blocks
+   deployment. A missing `DEPLOYMENT_BASELINE_TAG` repository variable also blocks
    promotion. The `stage` to `main` promotion gate requires a successful RC
    run, so a failed direct upgrade blocks that merge. A manual dispatch on the
    candidate branch runs the upgrades before cutting an RC without promoting
@@ -190,9 +190,9 @@ The normal promotion path is:
    release as the next RC's baseline; see the [release validation
    checklist](docs/release-validation.md).
 
-The Datev baseline procedure and evidence owner are defined in the [release
+The deployment-baseline procedure and evidence owner are defined in the [release
 validation checklist](docs/release-validation.md). The EKS staging overlay and
-the latest GitHub release do not establish what Datev has installed.
+the latest GitHub release do not establish what the deployment has installed.
 
 RC and final releases therefore use the same semantic version and changelog.
 The final `v<version>` tag is created only from `main`.

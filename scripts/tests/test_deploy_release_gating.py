@@ -291,11 +291,11 @@ class DeployReleaseGatingTest(unittest.TestCase):
         selection = steps["Select upgrade baseline"]
         self.assertIn("scripts/select-latest-final.sh", selection["run"])
         self.assertIn("scripts/select-direct-upgrade-baseline.sh", selection["run"])
-        self.assertEqual(selection["env"]["DATEV_BASELINE_TAG"], "${{ vars.DATEV_BASELINE_TAG }}")
+        self.assertEqual(selection["env"]["DEPLOYMENT_BASELINE_TAG"], "${{ vars.DEPLOYMENT_BASELINE_TAG }}")
         matrix = direct["strategy"]["matrix"]["include"]
         self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "deployment-baseline"])
         self.assertEqual(matrix[0]["candidate_values"], "scripts/direct-upgrade-candidate-values.yaml")
-        self.assertEqual(matrix[1]["candidate_values"], "scripts/direct-upgrade-datev-candidate-values.yaml")
+        self.assertEqual(matrix[1]["candidate_values"], "scripts/direct-upgrade-deployment-candidate-values.yaml")
 
         checkout = steps["Checkout selected baseline release"]
         self.assertEqual(checkout["with"]["ref"], "refs/tags/${{ steps.previous.outputs.tag }}")
@@ -342,6 +342,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertTrue((root / "test_data/certs/dev.key").read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----"))
         script = (root / "scripts/test-direct-upgrade.sh").read_text(encoding="utf-8")
         self.assertIn("<candidate-values>", script)
+        self.assertIn('helm install "$release" "$previous_chart" -n "$namespace" \\\n  -f "$values" \\\n  -f "$candidate_values"', script)
         self.assertIn("direct-upgrade-issuers", script)
         self.assertIn("--dry-run=client -o yaml | kubectl apply -f -", script)
         self.assertNotIn("values-local.yaml", script)
@@ -350,9 +351,9 @@ class DeployReleaseGatingTest(unittest.TestCase):
         candidate = yaml.safe_load((root / "scripts/direct-upgrade-candidate-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(candidate["statuslist"]["env"]["APP_SERVER__PROFILE"], "hosted")
         self.assertTrue(str(candidate["statuslist"]["env"]["APP_ADMIN_AUTH__AUDIENCES"]).strip())
-        datev = yaml.safe_load((root / "scripts/direct-upgrade-datev-candidate-values.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(datev["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
-        self.assertEqual(datev["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
+        deployment = yaml.safe_load((root / "scripts/direct-upgrade-deployment-candidate-values.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(deployment["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
+        self.assertEqual(deployment["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
         self.assertIn("issuerRegistry", values["statuslist"])
         self.assertEqual(values["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
         self.assertNotIn("image", values["postgres"])
@@ -376,7 +377,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
 
     def test_candidate_preflight_runs_for_rc_and_dispatch_profiles(self) -> None:
         job = self.jobs["candidate-baseline-preflight"]
-        self.assertIn("direct-upgrade", self.needs("candidate-baseline-preflight"))
+        self.assertNotIn("direct-upgrade", self.needs("candidate-baseline-preflight"))
         self.assertTrue(self.runs("candidate-baseline-preflight", _PRERELEASE_GREEN))
         self.assertTrue(self.runs("candidate-baseline-preflight", {**_PRERELEASE_GREEN, "github.event_name": "workflow_dispatch"}))
         self.assertFalse(self.runs("candidate-baseline-preflight", _FINAL_GREEN))

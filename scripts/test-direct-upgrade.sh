@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the released chart and image against the candidate on one database.
+# Exercise the released chart and image against the candidate on one database,
+# preserving the deployment profile for both the baseline install and upgrade.
 set -euo pipefail
 
 if [[ $# -ne 6 ]]; then
@@ -101,6 +102,7 @@ admins: []'
 
 helm install "$release" "$previous_chart" -n "$namespace" \
   -f "$values" \
+  -f "$candidate_values" \
   "${cert_args[@]}" \
   --set-string "statuslist.image.repository=$image" \
   --set-string "statuslist.image.digest=$previous_digest" \
