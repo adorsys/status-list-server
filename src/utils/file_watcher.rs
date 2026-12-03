@@ -50,6 +50,13 @@ impl FileWatcher {
     }
 
     /// Debounced 500 ms; callbacks run one at a time.
+    #[cfg(any(
+        not(feature = "acme"),
+        feature = "sqlite",
+        feature = "postgres",
+        feature = "mysql",
+        test
+    ))]
     pub(crate) fn spawn<F, Fut>(self, target: &'static str, on_change: F)
     where
         F: Fn() -> Fut + Send + Sync + 'static,
