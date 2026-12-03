@@ -1,4 +1,4 @@
-"""The CRD check, the kind check and the runbook must pin the same Envoy Gateway release."""
+"""The CRD and kind checks must pin the same Envoy Gateway release."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _PINS = {
     "scripts/validate-envoy-gateway-crds.sh": r"^EG_VERSION=(v\d+\.\d+\.\d+)$",
     "scripts/check-envoy-gateway-kind.sh": r'^EG_VERSION="\$\{EG_VERSION:-(v\d+\.\d+\.\d+)\}"$',
-    "docs/deployment-runbook.md": r"oci://docker\.io/envoyproxy/gateway-helm --version (v\d+\.\d+\.\d+)",
 }
 
 

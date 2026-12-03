@@ -79,6 +79,8 @@ statuslist:
     nodePort: null
   ingress:
     enabled: true
+    # Disable this before another writer takes ownership of the Ingress hostname.
+    externalDnsEnabled: true
     className: nginx
     path: /
     pathType: Prefix
@@ -102,7 +104,7 @@ statuslist:
         # Set this for a separate hostname: empty inherits the public secret,
         # whose cert may not cover the management host.
         secretName: ""
-  # Routes instead of the Ingresses, reusing their hosts, paths and management switch.
+  # Routes alongside or instead of Ingresses, reusing their hosts, paths and management switch.
   gateway:
     enabled: false
     parentRefs: []
@@ -273,6 +275,9 @@ statuslist:
     ingress: []
     # Empty denies the management port; allow your Ingress controller here if management is exposed.
     managementIngress: []
+    # Added to the corresponding ingress peers when Gateway mode is enabled.
+    gatewayIngress: []
+    gatewayManagementIngress: []
     # Empty denies the admin port; with ServiceMonitor enabled, allow Prometheus
     # through adminIngress or prometheusIngress. Example selector:
     #   adminIngress:
