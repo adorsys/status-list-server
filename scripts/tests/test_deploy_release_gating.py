@@ -279,6 +279,13 @@ class DeployReleaseGatingTest(unittest.TestCase):
                 scenario = {**_PRERELEASE_GREEN, **_outcome(direct_upgrade=result)}
                 self.assertFalse(self.runs("promote-tags", scenario))
 
+    def test_a_prerelease_needs_the_candidate_baseline_preflight(self) -> None:
+        self.assertIn("candidate-baseline-preflight", self.needs("promote-tags"))
+        for result in ("failure", "skipped"):
+            with self.subTest(candidate_baseline_preflight=result):
+                scenario = {**_PRERELEASE_GREEN, **_outcome(candidate_baseline_preflight=result)}
+                self.assertFalse(self.runs("promote-tags", scenario))
+
     def test_direct_upgrade_uses_the_source_run_and_verifies_the_previous_image(self) -> None:
         direct = self.jobs["direct-upgrade"]
         self.assertIn("image-source", self.needs("direct-upgrade"))
@@ -353,7 +360,6 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertTrue(str(candidate["statuslist"]["env"]["APP_ADMIN_AUTH__AUDIENCES"]).strip())
         deployment = yaml.safe_load((root / "scripts/direct-upgrade-deployment-candidate-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(deployment["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
-        self.assertEqual(deployment["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
         self.assertIn("issuerRegistry", values["statuslist"])
         self.assertEqual(values["statuslist"]["env"]["APP_RATE_LIMIT__CLIENT_IP_SOURCE"], "connect_info")
         self.assertNotIn("image", values["postgres"])

@@ -2,4 +2,3 @@
 statuslist:
   env:
     APP_SERVER__PROFILE: private
-    APP_RATE_LIMIT__CLIENT_IP_SOURCE: connect_info
