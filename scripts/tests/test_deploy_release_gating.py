@@ -388,7 +388,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertTrue(self.runs("candidate-baseline-preflight", {**_PRERELEASE_GREEN, "github.event_name": "workflow_dispatch"}))
         self.assertFalse(self.runs("candidate-baseline-preflight", _FINAL_GREEN))
         matrix = job["strategy"]["matrix"]["include"]
-        self.assertEqual([entry["baseline"] for entry in matrix], ["latest-final", "deployment-baseline"])
+        self.assertEqual([entry["baseline"] for entry in matrix], ["hosted", "private"])
         preflight = {step["name"]: step for step in job["steps"]}["Preflight candidate chart, image and fixture"]
         self.assertIn('"$CHART_DIR" "$CHART_DIR" "$CANDIDATE_VALUES" "$CANDIDATE_DIGEST" "$CANDIDATE_DIGEST"', preflight["run"])
 

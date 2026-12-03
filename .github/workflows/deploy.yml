@@ -707,9 +707,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - baseline: latest-final
+          - baseline: hosted
             candidate_values: scripts/direct-upgrade-candidate-values.yaml
-          - baseline: deployment-baseline
+          - baseline: private
             candidate_values: scripts/direct-upgrade-deployment-candidate-values.yaml
     permissions:
       contents: read

@@ -9,10 +9,12 @@ Record public links and non-secret identifiers in the release's tracking issue
 or release record. Record the installed deployment's chart, image reference,
 image variant, confirmation date, and owner only in the access-controlled
 private release record maintained by the release owners; do not put that
-customer-specific evidence in GitHub. Do not record credentials, certificate
-private keys, tokens, Secret contents, pod logs, SecretStore manifests, or
-credential-inventory query results; a database backup is recorded by reference
-only.
+customer-specific evidence in GitHub. The `DEPLOYMENT_BASELINE_TAG` itself is
+visible in the public workflow configuration and run logs once configured; the
+private record keeps the supporting evidence, confirmation date, and owner out
+of GitHub. Do not record credentials, certificate private keys, tokens, Secret
+contents, pod logs, SecretStore manifests, or credential-inventory query
+results; a database backup is recorded by reference only.
 
 The RC and final tag both deploy to the existing `statuslist` EKS release. This
 is not an isolated test environment. Its file-backed signing profile uses one
@@ -107,8 +109,9 @@ the files onto the branch. For each such pull request:
    creates the `Release candidate v<version>-rc.<N>` prerelease, which records
    the run, commit, and pinned image reference. Then run the
    [smoke checks](#smoke-checks) against that digest.
-   The **Candidate Baseline Fixture Preflight** also installs the candidate as
-   its own baseline with each deployment profile on RC and dispatch runs.
+   The **Candidate Baseline Fixture Preflight (hosted)** and
+   **Candidate Baseline Fixture Preflight (private)** jobs install the candidate
+   as its own baseline with the corresponding profile on RC and dispatch runs.
 4. Do not change `stage` after the candidate you intend to promote. Every push
    to `stage` tags a new RC, and the final commit must have the same file tree
    as the highest-numbered RC; any difference, documentation included, fails
