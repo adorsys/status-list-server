@@ -9,7 +9,8 @@
 //!
 //! The client address is the peer, unless `rightmost_x_forwarded_for` is set
 //! and the peer is a trusted proxy: then it is the rightmost `X-Forwarded-For`
-//! entry that is not a trusted proxy, which a client cannot choose. IPv6
+//! entry that is not a trusted proxy. A caller outside those trusted ranges
+//! cannot choose it when the proxy appends the observed peer. IPv6
 //! addresses are keyed by their /64.
 
 use std::{

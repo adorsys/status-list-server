@@ -352,7 +352,11 @@ helm install statuslist ./chart --namespace statuslist \
 ## Gateway API Mode
 
 `statuslist.gateway.enabled=true` renders Gateway API resources for
-[Envoy Gateway](https://gateway.envoyproxy.io/) instead of the Ingresses:
+[Envoy Gateway](https://gateway.envoyproxy.io/). `statuslist.ingress.enabled`
+independently controls the Ingresses. When both are enabled, NetworkPolicy
+combines their configured public and management peer selectors. The production
+deploy workflow selects committed overlays through `HELM_VALUES_ARGS`, and the
+portal URL comes from the site values file.
 
 * An HTTPRoute for the public listener and, when
   `statuslist.ingress.management.enabled` is true, one for the management
@@ -366,12 +370,24 @@ helm install statuslist ./chart --namespace statuslist \
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `statuslist.gateway.enabled` | `false` | Render the routes and policies instead of the Ingresses |
+| `statuslist.gateway.enabled` | `false` | Render routes and policies independently of the Ingresses |
+| `statuslist.ingress.enabled` | `true` | Render the nginx Ingresses independently of Gateway mode |
+| `statuslist.ingress.externalDnsEnabled` | `true` | Let ExternalDNS claim the Ingress hostname; set false before another DNS writer takes ownership |
+| `statuslist.networkPolicy.gatewayIngress` | `[]` | Gateway proxy peers for the public port |
+| `statuslist.networkPolicy.gatewayManagementIngress` | `[]` | Gateway proxy peers for the management port |
 | `statuslist.gateway.parentRefs` | `[]` | The Gateway listener the routes attach to; required |
 | `statuslist.gateway.rateLimit.publicRequestsPerSecond` | `100` | Per client address and Envoy replica |
 | `statuslist.gateway.rateLimit.managementRequestsPerSecond` | `10` | Per client address and Envoy replica |
 | `statuslist.gateway.rateLimit.global.enabled` | `false` | Also count each address across Envoy replicas |
 | `statuslist.gateway.rateLimit.global.shadowMode` | `true` | Count and report without rejecting |
+
+Global rules need the Envoy Gateway rate-limit service and a dedicated Redis.
+The cluster platform owner manages both, while this application chart only
+renders the policies. Enable global rules in
+shadow mode first, verify both policies are accepted and routes stay healthy,
+then disable shadow mode in a reviewed values change. The
+[runbook](../../docs/deployment-runbook.md#enable-global-per-address-rate-limits)
+has the verification steps.
 
 The routes take `statuslist.ingress.externalDnsHostname` (or `global.domain`),
 `management.hostname` and `management.path` from the Ingress values; the hosted
@@ -388,12 +404,9 @@ most 10 requests in any second, while its tier allows a burst of 100 and then on
 request a second. One `PATCH` can change up to 5000 statuses, so most issuers
 stay well below the limit; raise `managementRequestsPerSecond` if yours do not.
 
-To deploy it, follow the
-[deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway):
-it covers the topology this assumes, installing Envoy Gateway, the values the
-render requires, applying [`chart/values-envoy-gateway.yaml`](chart/values-envoy-gateway.yaml),
-enabling the global rules, and verifying the cap across replicas and a Redis
-outage. [`scripts/check-envoy-gateway-kind.sh`](../../scripts/check-envoy-gateway-kind.sh)
+Follow the [deployment runbook](../../docs/deployment-runbook.md#expose-the-service-through-envoy-gateway)
+for the topology, values, global rules, replica cap and Redis outage checks.
+[`scripts/check-envoy-gateway-kind.sh`](../../scripts/check-envoy-gateway-kind.sh)
 checks the edge limits, routing and `429` responses in a throwaway kind cluster.
 
 ## Configure Signing Credentials
