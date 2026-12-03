@@ -46,6 +46,9 @@ helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-hosted.yaml
   --output-dir "${RENDER_TEMP}/rendered/hosted-separate"
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
   --output-dir "${RENDER_TEMP}/rendered/envoy-gateway"
+helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
+  --set statuslist.ingress.enabled=true \
+  --output-dir "${RENDER_TEMP}/rendered/envoy-gateway-overlap"
 # Global rules render only when enabled; the gateway CRD check needs them.
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml \
   --set statuslist.gateway.rateLimit.global.enabled=true \

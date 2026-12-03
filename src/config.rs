@@ -251,6 +251,15 @@ impl RateLimitConfig {
                             "rate_limit.trusted_proxies: `{value}` is not an IP address or CIDR network"
                         ))
                     })
+                    .and_then(|network| {
+                        if network.prefix_len() == 0 {
+                            Err(ConfigError::Message(format!(
+                                "rate_limit.trusted_proxies: `{value}` trusts every address"
+                            )))
+                        } else {
+                            Ok(network)
+                        }
+                    })
             })
             .collect()
     }
@@ -3103,6 +3112,16 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("rate_limit.trusted_proxies"), "{value}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_universal_trusted_proxy_ranges_fail_loading() {
+        for value in ["0.0.0.0/0", "::/0"] {
+            let err = Config::load_from_overrides(&[("rate_limit.trusted_proxies", value)])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("trusts every address"), "{value}: {err}");
         }
     }
 
