@@ -503,6 +503,10 @@ mod tests {
         let active = Arc::new(AtomicUsize::new(0));
         let max_active = Arc::new(AtomicUsize::new(0));
         let completed = Arc::new(AtomicUsize::new(0));
+        let ready = Arc::new(tokio::sync::Barrier::new(2));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(tokio::sync::Notify::new());
         let (tx, rx) = mpsc::channel(8);
         let paths = Arc::new(vec![path.clone()]);
 
@@ -513,34 +517,52 @@ mod tests {
                 let active = active.clone();
                 let max_active = max_active.clone();
                 let completed = completed.clone();
+                let entered = entered.clone();
+                let release = release.clone();
+                let finished = finished.clone();
                 move || {
                     let active = active.clone();
                     let max_active = max_active.clone();
                     let completed = completed.clone();
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    let finished = finished.clone();
                     async move {
                         let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                         max_active.fetch_max(current, Ordering::SeqCst);
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        if completed.load(Ordering::SeqCst) == 0 {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
                         active.fetch_sub(1, Ordering::SeqCst);
-                        completed.fetch_add(1, Ordering::SeqCst);
+                        if completed.fetch_add(1, Ordering::SeqCst) == 1 {
+                            finished.notify_one();
+                        }
                         None
                     }
                 }
             }),
             "test",
-            None,
+            Some(ready.clone()),
             false,
         );
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(Duration::from_secs(5), ready.wait())
+            .await
+            .expect("initialize debouncer");
 
         tokio::fs::write(&path, "v2").await.expect("write update 1");
         tx.send(()).await.expect("first event");
-        tokio::time::sleep(DEBOUNCE + Duration::from_millis(50)).await;
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("start first callback");
 
         tokio::fs::write(&path, "v3").await.expect("write update 2");
         tx.send(()).await.expect("second event");
-        tokio::time::sleep(DEBOUNCE + Duration::from_millis(500)).await;
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), finished.notified())
+            .await
+            .expect("complete both callbacks");
 
         assert_eq!(max_active.load(Ordering::SeqCst), 1);
         assert_eq!(completed.load(Ordering::SeqCst), 2);
