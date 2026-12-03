@@ -559,6 +559,13 @@ mod tests {
 
         tokio::fs::write(&path, "v3").await.expect("write update 2");
         tx.send(()).await.expect("second event");
+        // A concurrent callback could start after the second event's debounce window.
+        tokio::time::sleep(DEBOUNCE + Duration::from_millis(500)).await;
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            1,
+            "the second callback started while the first was still blocked"
+        );
         release.notify_one();
         tokio::time::timeout(Duration::from_secs(5), finished.notified())
             .await
