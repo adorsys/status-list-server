@@ -365,6 +365,16 @@ class DeployReleaseGatingTest(unittest.TestCase):
             with self.subTest(promote_tags=result):
                 self.assertFalse(self.runs("deploy", {**_FINAL_GREEN, **_outcome(promote_tags=result)}))
 
+    def test_deploy_preflights_use_the_same_helm_values_as_the_upgrade(self) -> None:
+        steps = {step["name"]: step for step in self.jobs["deploy"]["steps"]}
+        for name in (
+            "Preflight Gateway API permissions",
+            "Prepare token-signing certificate before switching pods",
+            "Deploy chart",
+        ):
+            with self.subTest(step=name):
+                self.assertIn("$HELM_VALUES_ARGS $HELM_PORTAL_TELEMETRY_ARGS", steps[name]["run"])
+
     def test_deploy_checks_the_published_surface_after_the_release_settles(self) -> None:
         names = [step["name"] for step in self.jobs["deploy"]["steps"]]
         check = names.index("Check the published surface")

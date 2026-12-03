@@ -891,8 +891,9 @@ jobs:
       IMAGE_VARIANT: ${{ vars.IMAGE_VARIANT || 'fscert' }}
       SOURCE_REF: ${{ needs.image-source.outputs.source_ref }}
       SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
-      # Keep the base values literal so the release Helm tests can read them outside Actions.
-      # Preflight and upgrade use both sets of arguments.
+      # Use both argument lists in the preflights and upgrade so the preflight
+      # Certificate matches the one Helm manages. Keep the base paths literal
+      # for release tests and because the shell does not re-expand env values.
       HELM_VALUES_ARGS: |
         -f deploy/helm/chart/values-aws.yaml
         -f deploy/helm/chart/values-production.yaml
@@ -995,7 +996,7 @@ jobs:
         run: |
           set -euo pipefail
           rendered=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" --namespace "$HELM_NAMESPACE" \
-              $HELM_VALUES_ARGS)
+              $HELM_VALUES_ARGS $HELM_PORTAL_TELEMETRY_ARGS)
           if grep -Eq '^kind: (HTTPRoute|BackendTrafficPolicy)$' <<< "$rendered"; then
             for resource in httproutes.gateway.networking.k8s.io backendtrafficpolicies.gateway.envoyproxy.io; do
               for verb in get list watch create update patch delete; do
