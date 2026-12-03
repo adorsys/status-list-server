@@ -365,14 +365,10 @@ pub async fn run_list_quota_command(
     config: &AppConfig,
     action: &str,
     list_ids: &[String],
+    confirm_no_live_tokens: bool,
 ) -> EyeResult<String> {
     let parsed_action = ListQuotaAction::try_from(action)?;
-    let confirm_no_live_tokens = list_ids.iter().any(|id| id == "--confirm-no-live-tokens");
-    let ids: Vec<_> = list_ids
-        .iter()
-        .filter(|id| id.as_str() != "--confirm-no-live-tokens")
-        .cloned()
-        .collect();
+    let ids = list_ids;
     let needs_ids = matches!(
         parsed_action,
         ListQuotaAction::Retire | ListQuotaAction::Unretire | ListQuotaAction::Delete
@@ -466,6 +462,7 @@ pub async fn run_list_quota_command(
     _config: &AppConfig,
     _action: &str,
     _list_ids: &[String],
+    _confirm_no_live_tokens: bool,
 ) -> EyeResult<String> {
     Err(color_eyre::eyre::eyre!(
         "this build has no SQL backend; the memory backend enforces the list quota from startup"
@@ -2388,20 +2385,17 @@ mod general_tests {
             publish_list(&state.service, "issuer", &list_id).await;
 
             let missing_confirmation =
-                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id))
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), false)
                     .await
                     .unwrap_err();
             assert!(missing_confirmation.to_string().contains("usage:"));
-            let confirmation_on_retire = run_list_quota_command(
-                &config,
-                "retire",
-                &["--confirm-no-live-tokens".into(), list_id.clone()],
-            )
-            .await
-            .unwrap_err();
+            let confirmation_on_retire =
+                run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), true)
+                    .await
+                    .unwrap_err();
             assert!(confirmation_on_retire.to_string().contains("usage:"));
 
-            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), false)
                 .await
                 .expect("retire list");
             state
@@ -2426,14 +2420,11 @@ mod general_tests {
             .unwrap();
             drop(db);
 
-            let too_early = run_list_quota_command(
-                &config,
-                "delete",
-                &["--confirm-no-live-tokens".into(), list_id.clone()],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
+            let too_early =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                    .await
+                    .unwrap_err()
+                    .to_string();
             assert!(
                 too_early.contains("deletion is allowed after"),
                 "{too_early}"
@@ -2456,13 +2447,10 @@ mod general_tests {
             ))
             .await
             .unwrap();
-            let output = run_list_quota_command(
-                &config,
-                "delete",
-                &[list_id.clone(), "--confirm-no-live-tokens".into()],
-            )
-            .await
-            .expect("delete after configured retention");
+            let output =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                    .await
+                    .expect("delete after configured retention");
             assert!(output.contains(&list_id));
             assert!(
                 status_lists::Entity::find_by_id(&list_id)
@@ -2546,7 +2534,7 @@ mod general_tests {
                 .expect("start second server state");
             install_test_signer(&mut state_b);
 
-            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), false)
                 .await
                 .expect("retire list");
             state_a
@@ -2575,13 +2563,9 @@ mod general_tests {
             ))
             .await
             .expect("make list eligible for deletion");
-            run_list_quota_command(
-                &config,
-                "delete",
-                &[list_id.clone(), "--confirm-no-live-tokens".into()],
-            )
-            .await
-            .expect("delete retired list");
+            run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                .await
+                .expect("delete retired list");
 
             assert_eq!(
                 direct_get_status(&state_b, &list_id).await,
@@ -2648,7 +2632,7 @@ mod general_tests {
                 publish_list(&state.service, "issuer", list_id).await;
             }
 
-            let output = run_list_quota_command(&config, "retire", &list_ids)
+            let output = run_list_quota_command(&config, "retire", &list_ids, false)
                 .await
                 .expect("retire lists");
             for list_id in &list_ids {
@@ -2884,7 +2868,7 @@ mod general_tests {
             let fresh = build_state(&config).await.expect("first start");
             assert!(fresh.aggregation_uri.is_some());
 
-            run_list_quota_command(&config, "disable", &[])
+            run_list_quota_command(&config, "disable", &[], false)
                 .await
                 .expect("disable the quota");
             let mut transition = deployment.to_vec();
@@ -2917,7 +2901,7 @@ mod general_tests {
             let state = build_state(&config).await.expect("first start");
             assert!(state.aggregation_uri.is_some());
 
-            run_list_quota_command(&config, "disable", &[])
+            run_list_quota_command(&config, "disable", &[], false)
                 .await
                 .expect("disable the quota");
             register_issuer(&state.service, "issuer1").await;

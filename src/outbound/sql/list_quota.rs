@@ -355,13 +355,12 @@ pub async fn set_retired(
 async fn lock_status_lists(
     txn: &DatabaseTransaction,
     list_ids: &[String],
-) -> Result<Vec<(issuers::Model, status_lists::Model)>, ListQuotaError> {
+) -> Result<Vec<(issuers::Model, LockedStatusList)>, ListQuotaError> {
     // The switch lock serializes this operation with recount and enable when either is running.
     read_switch(txn, Some(LockType::Share)).await?;
     let mut requested = Vec::with_capacity(list_ids.len());
     for list_id in list_ids {
-        let row = status_lists::Entity::find_by_id(list_id)
-            .one(txn)
+        let row = status_list_lock_fields(txn, list_id)
             .await?
             .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
         requested.push((row.issuer, list_id.clone()));
@@ -376,8 +375,7 @@ async fn lock_status_lists(
             .one(txn)
             .await?
             .ok_or_else(|| ListQuotaError::MissingIssuer(issuer.clone()))?;
-        let row = status_lists::Entity::find_by_id(&list_id)
-            .one(txn)
+        let row = status_list_lock_fields(txn, &list_id)
             .await?
             .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
         if row.issuer != issuer {
@@ -388,10 +386,33 @@ async fn lock_status_lists(
     Ok(locked)
 }
 
+#[derive(Debug, FromQueryResult)]
+struct LockedStatusList {
+    list_id: String,
+    issuer: String,
+    retired_at: Option<i64>,
+}
+
+async fn status_list_lock_fields(
+    txn: &DatabaseTransaction,
+    list_id: &str,
+) -> Result<Option<LockedStatusList>, DbErr> {
+    status_lists::Entity::find_by_id(list_id.to_owned())
+        .select_only()
+        .columns([
+            status_lists::Column::ListId,
+            status_lists::Column::Issuer,
+            status_lists::Column::RetiredAt,
+        ])
+        .into_model::<LockedStatusList>()
+        .one(txn)
+        .await
+}
+
 async fn set_retired_one(
     txn: &DatabaseTransaction,
     owner: &issuers::Model,
-    row: &status_lists::Model,
+    row: &LockedStatusList,
     retired: bool,
     tiers: &Tiers,
     registry_tiers: &HashMap<String, IssuerTier>,

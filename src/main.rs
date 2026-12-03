@@ -33,10 +33,12 @@ async fn main() -> Result<()> {
     let config = AppConfig::load()?;
     if args.first().map(String::as_str) == Some("list-quota") {
         let action = args.get(1).map(String::as_str).unwrap_or_default();
-        let list_ids = list_quota_ids(args.get(2..).unwrap_or(&[]))?;
+        let (confirm_no_live_tokens, id_args) =
+            list_quota_confirmation(args.get(2..).unwrap_or(&[]));
+        let list_ids = list_quota_ids(&id_args)?;
         println!(
             "{}",
-            run_list_quota_command(&config, action, &list_ids).await?
+            run_list_quota_command(&config, action, &list_ids, confirm_no_live_tokens).await?
         );
         return Ok(());
     }
@@ -135,9 +137,19 @@ fn list_quota_ids(args: &[String]) -> Result<Vec<String>> {
     })
 }
 
+fn list_quota_confirmation(args: &[String]) -> (bool, Vec<String>) {
+    let confirmed = args.iter().any(|arg| arg == "--confirm-no-live-tokens");
+    let id_args = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--confirm-no-live-tokens")
+        .cloned()
+        .collect();
+    (confirmed, id_args)
+}
+
 #[cfg(test)]
 mod list_quota_cli_tests {
-    use super::list_quota_ids;
+    use super::{list_quota_confirmation, list_quota_ids};
 
     #[test]
     fn accepts_direct_ids_and_rejects_ambiguous_input() {
@@ -156,6 +168,28 @@ mod list_quota_cli_tests {
         let ids = list_quota_ids(&["--ids-file".into(), path.to_str().unwrap().into()]).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(ids, ["first", "second"]);
+    }
+
+    #[test]
+    fn ids_file_cannot_supply_delete_confirmation() {
+        let path = std::env::temp_dir().join(format!("list-quota-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "--confirm-no-live-tokens\n").unwrap();
+        let args = vec!["--ids-file".into(), path.to_str().unwrap().into()];
+        let (confirmed, id_args) = list_quota_confirmation(&args);
+        let ids = list_quota_ids(&id_args).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        assert!(!confirmed);
+        assert_eq!(ids, ["--confirm-no-live-tokens"]);
+    }
+
+    #[test]
+    fn direct_confirmation_is_parsed_separately_from_ids() {
+        let args = vec!["list-id".into(), "--confirm-no-live-tokens".into()];
+        let (confirmed, id_args) = list_quota_confirmation(&args);
+
+        assert!(confirmed);
+        assert_eq!(list_quota_ids(&id_args).unwrap(), ["list-id"]);
     }
 }
 
