@@ -342,8 +342,7 @@ jobs:
       # The fscert image builds without ACME, which the all-features run enables.
       - name: Run fscert signing tests
         run: >-
-          cargo nextest run --lib --features postgres,redis
-          -E 'test(outbound::cert::tests::) | test(setup::general_tests::signing_rotation_)'
+          cargo nextest run --lib --features postgres,redis -E 'test(outbound::cert::tests::) | test(setup::general_tests::signing_rotation_)'
 
   cargo-doc:
     name: Cargo Documentation
