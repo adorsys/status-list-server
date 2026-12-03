@@ -57,7 +57,7 @@ statuslist:
     APP_ENV: "development"
     APP_SERVER__HOST: "0.0.0.0"
     APP_SERVER__PORT: "8000"
-    # Status-list cache TTL in seconds; "0" disables the cache.
+    # Status-list cache TTL in seconds; "0" disables it, otherwise it must be below 90 days.
     APP_CACHE__TTL: "120"
     APP_CACHE__MAX_CAPACITY: "500"
     # Signed-token cache size in bytes; "0" turns the cache off.

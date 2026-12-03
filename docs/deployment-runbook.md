@@ -230,6 +230,10 @@ Redis is an optional runtime cache backend. Set `APP_CACHE__BACKEND=redis`, prov
 `APP_CACHE__HOST`, and configure `APP_CACHE__TLS=true` with a password in production.
 For Helm, source `APP_CACHE__PASSWORD` from `statuslist.secretEnv` and set
 `statuslist.networkPolicy.cacheEgress` when NetworkPolicy is enabled.
+Set `APP_CACHE__TTL` below 90 days (or to `0` to disable caching). This keeps every
+pre-retirement cache entry from outliving the minimum period before a retired list
+can be permanently deleted; direct GETs consult the deletion tombstone only for
+cached retired lists.
 
 Use a dedicated Redis ACL user scoped to `APP_CACHE__KEY_PREFIX`; do not share a broad
 write-capable Redis user with other applications. For the default prefix, create one with:

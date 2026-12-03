@@ -295,7 +295,8 @@ impl Service {
     ) -> Result<StatusListRecord, StatusListError> {
         match self.status_list_cache.get(list_id).await {
             Ok(Some(record)) => {
-                if self.status_list_repo.is_deleted(list_id).await? {
+                // Cache entries expire before deletion is eligible, so only retired ones need a tombstone lookup.
+                if record.retired_at.is_some() && self.status_list_repo.is_deleted(list_id).await? {
                     if let Err(error) = self.status_list_cache.invalidate(list_id).await {
                         tracing::warn!(
                             list_id,

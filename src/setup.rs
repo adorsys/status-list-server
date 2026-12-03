@@ -2386,7 +2386,6 @@ mod general_tests {
             register_issuer(&state.service, "issuer").await;
             let list_id = uuid::Uuid::new_v4().to_string();
             publish_list(&state.service, "issuer", &list_id).await;
-            assert_eq!(direct_get_status(&state, &list_id).await, StatusCode::OK);
 
             let missing_confirmation =
                 run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id))
@@ -2405,6 +2404,17 @@ mod general_tests {
             run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
                 .await
                 .expect("retire list");
+            state
+                .service
+                .status_list_cache()
+                .invalidate(&list_id)
+                .await
+                .expect("clear pre-retirement cache entry");
+            assert_eq!(
+                direct_get_status(&state, &list_id).await,
+                StatusCode::OK,
+                "warm the cache with the retired record"
+            );
 
             let recently_retired_at =
                 time::OffsetDateTime::now_utc().unix_timestamp() - 100 * 24 * 60 * 60;
@@ -2530,17 +2540,31 @@ mod general_tests {
             register_issuer(&state_a.service, "issuer").await;
             let list_id = uuid::Uuid::new_v4().to_string();
             publish_list(&state_a.service, "issuer", &list_id).await;
-            assert_eq!(direct_get_status(&state_a, &list_id).await, StatusCode::OK);
 
             let mut state_b = build_state(&config)
                 .await
                 .expect("start second server state");
             install_test_signer(&mut state_b);
-            assert_eq!(direct_get_status(&state_b, &list_id).await, StatusCode::OK);
 
             run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id))
                 .await
                 .expect("retire list");
+            state_a
+                .service
+                .status_list_cache()
+                .invalidate(&list_id)
+                .await
+                .expect("clear pre-retirement shared Redis entry");
+            assert_eq!(
+                direct_get_status(&state_a, &list_id).await,
+                StatusCode::OK,
+                "warm Redis with the retired record"
+            );
+            assert_eq!(
+                direct_get_status(&state_b, &list_id).await,
+                StatusCode::OK,
+                "read the retired record through the shared Redis cache"
+            );
             let eligible_retired_at =
                 time::OffsetDateTime::now_utc().unix_timestamp() - retention as i64 - 1;
             let db = connect_database_pool(&config)

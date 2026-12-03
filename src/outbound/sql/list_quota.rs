@@ -14,11 +14,12 @@ use super::hosted::PORTAL_SOURCE;
 use super::migrations::RECOUNT_LIST_COUNT_SQL;
 use super::models::{issuers, status_list_history, status_list_id_registry, status_lists};
 use super::store::begin_read_committed;
+use crate::domain::models::status_list::MIN_RETIRED_LIST_RETENTION_SECS;
 use crate::domain::models::tier::{IssuerTier, Tiers};
 use crate::utils::metrics::record_list_quota_enforced;
 
 pub(crate) const ROW_ID: i32 = 1;
-pub const MIN_RETIRED_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
+pub const MIN_RETIRED_RETENTION_SECS: i64 = MIN_RETIRED_LIST_RETENTION_SECS as i64;
 
 /// Issuers named per reason in a refusal.
 const NAMED_ISSUERS: usize = 20;
