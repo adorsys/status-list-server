@@ -1,6 +1,11 @@
 //! Background jobs on cron schedules, evaluated in UTC.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+    time::Duration,
+};
 
 use croner::{
     Cron, CronError,
@@ -51,11 +56,11 @@ where
     F: FnMut() -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    // Read now, not when the task first runs, so a fire time due in between isn't skipped.
+    let registered = clock();
     tokio::spawn(async move {
-        let mut last_fire: Option<OffsetDateTime> = None;
+        let mut after = registered;
         loop {
-            let now = clock();
-            let after = last_fire.map_or(now, |last| now.max(last));
             let Some(next) = schedule.next_after(after) else {
                 tracing::error!(
                     job = name,
@@ -71,10 +76,16 @@ where
                 let wait = Duration::try_from(next - now).unwrap_or(Duration::ZERO);
                 tokio::time::sleep(wait.min(MAX_SLEEP)).await;
             }
-            last_fire = Some(next);
-            if let Err(err) = tokio::spawn(job()).await {
-                tracing::error!(job = name, "Scheduled job panicked: {err}");
+            // The closure can panic too, not only the future it returns.
+            match catch_unwind(AssertUnwindSafe(&mut job)) {
+                Ok(run) => {
+                    if let Err(err) = tokio::spawn(run).await {
+                        tracing::error!(job = name, "Scheduled job panicked: {err}");
+                    }
+                }
+                Err(_) => tracing::error!(job = name, "Scheduled job panicked before it started"),
             }
+            after = clock().max(next);
         }
     })
 }
@@ -242,6 +253,51 @@ mod tests {
         handle.abort();
 
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_job_that_panics_before_returning_its_future_does_not_stop_the_schedule() {
+        let clock = paused_clock(datetime!(2026-11-27 10:00:05 UTC), Arc::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let job = {
+            let calls = calls.clone();
+            move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("first call fails");
+                }
+                std::future::ready(())
+            }
+        };
+        let schedule = CronSchedule::parse("*/10 * * * * *").expect("valid schedule");
+        let handle = spawn("test", schedule, clock, job);
+
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        handle.abort();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fire_time_due_before_the_task_first_runs_is_not_skipped() {
+        let jump_secs = Arc::new(AtomicI64::new(0));
+        let clock = paused_clock(datetime!(2026-11-27 23:59:30 UTC), jump_secs.clone());
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let schedule = CronSchedule::parse("0 0 0 * * *").expect("valid schedule");
+        let handle = spawn(
+            "test",
+            schedule,
+            clock.clone(),
+            recording_job(clock, runs.clone()),
+        );
+        jump_secs.store(60, Ordering::SeqCst);
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        handle.abort();
+
+        assert_eq!(
+            *runs.lock().expect("runs lock"),
+            vec![datetime!(2026-11-28 0:00:30 UTC)]
+        );
     }
 
     #[tokio::test(start_paused = true)]
