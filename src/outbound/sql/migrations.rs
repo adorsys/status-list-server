@@ -27,6 +27,7 @@ impl MigratorTrait for Migrator {
             Box::new(static_key_revocations::Migration),
             Box::new(registry_coordination::Migration),
             Box::new(status_list_retirement::Migration),
+            Box::new(status_list_id_registry::Migration),
         ]
     }
 
@@ -77,6 +78,84 @@ pub(crate) mod status_list_retirement {
     enum StatusLists {
         Table,
         RetiredAt,
+    }
+}
+
+pub(crate) mod status_list_id_registry {
+    use super::*;
+    use sea_orm::DatabaseBackend;
+
+    pub(crate) struct Migration;
+
+    impl MigrationName for Migration {
+        fn name(&self) -> &str {
+            "m20261201_000001_status_list_id_registry"
+        }
+    }
+
+    #[async_trait::async_trait]
+    #[allow(elided_lifetimes_in_paths)]
+    impl MigrationTrait for Migration {
+        async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+            let mut table = Table::create();
+            table
+                .table(StatusListIdRegistry::Table)
+                .if_not_exists()
+                .col(
+                    ColumnDef::new(StatusListIdRegistry::ListId)
+                        .string()
+                        .not_null()
+                        .primary_key(),
+                )
+                .col(
+                    ColumnDef::new(StatusListIdRegistry::Issuer)
+                        .string()
+                        .not_null(),
+                )
+                .col(
+                    ColumnDef::new(StatusListIdRegistry::RetiredAt)
+                        .big_integer()
+                        .null(),
+                )
+                .col(
+                    ColumnDef::new(StatusListIdRegistry::DeletedAt)
+                        .big_integer()
+                        .null(),
+                );
+            pin_innodb_on_mysql(manager, &mut table);
+            manager.create_table(table).await?;
+
+            let backend = manager.get_database_backend();
+            let sql = match backend {
+                DatabaseBackend::MySql => {
+                    "INSERT IGNORE INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
+                     SELECT list_id, issuer, retired_at, NULL FROM status_lists"
+                }
+                DatabaseBackend::Sqlite => {
+                    "INSERT OR IGNORE INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
+                     SELECT list_id, issuer, retired_at, NULL FROM status_lists"
+                }
+                _ => {
+                    "INSERT INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
+                     SELECT list_id, issuer, retired_at, NULL FROM status_lists ON CONFLICT DO NOTHING"
+                }
+            };
+            manager.get_connection().execute_unprepared(sql).await?;
+            Ok(())
+        }
+
+        async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+            refuse_down(self.name())
+        }
+    }
+
+    #[derive(Iden)]
+    enum StatusListIdRegistry {
+        Table,
+        ListId,
+        Issuer,
+        RetiredAt,
+        DeletedAt,
     }
 }
 
@@ -303,6 +382,7 @@ const INNODB_REQUIRED_TABLES: &[&str] = &[
     "status_lists",
     "status_list_history",
     "status_list_allocations",
+    "status_list_id_registry",
     "list_quota",
 ];
 

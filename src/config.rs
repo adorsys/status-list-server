@@ -8,7 +8,9 @@ use serde::{Deserialize, Deserializer};
 use serde_aux::field_attributes::deserialize_vec_from_string_or_vec;
 use url::Url;
 
-use crate::domain::models::status_list::AGGREGATION_DEFAULT_LIMIT;
+use crate::domain::models::status_list::{
+    AGGREGATION_DEFAULT_LIMIT, MIN_RETIRED_LIST_RETENTION_SECS,
+};
 use crate::domain::models::tier::{TierLimits, Tiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -1701,6 +1703,12 @@ fn default_cache_reconnect_cooldown_ms() -> u64 {
 
 impl CacheConfig {
     fn validate(&self, environment: TelemetryEnvironment) -> Result<(), ConfigError> {
+        if self.ttl >= MIN_RETIRED_LIST_RETENTION_SECS {
+            return Err(ConfigError::Message(format!(
+                "APP_CACHE__TTL ({}) must be less than {MIN_RETIRED_LIST_RETENTION_SECS} seconds (90 days) so cached status lists expire before deletion is allowed",
+                self.ttl
+            )));
+        }
         if self.password.is_some() && self.password_file.is_some() {
             return Err(ConfigError::Message(
                 "Ambiguous Redis cache configuration: use either cache.password or cache.password_file, not both".to_string(),
@@ -2118,6 +2126,19 @@ fn base_builder() -> Result<ConfigBuilder<DefaultState>, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_ttl_must_be_shorter_than_the_minimum_retired_list_retention() {
+        let below_limit = (MIN_RETIRED_LIST_RETENTION_SECS - 1).to_string();
+        assert!(Config::load_from_overrides(&[("cache.ttl", &below_limit)]).is_ok());
+
+        let at_limit = MIN_RETIRED_LIST_RETENTION_SECS.to_string();
+        let error = Config::load_from_overrides(&[("cache.ttl", &at_limit)])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("APP_CACHE__TTL"), "{error}");
+        assert!(error.contains("90 days"), "{error}");
+    }
 
     #[test]
     fn issuer_registry_path_is_required_only_in_production() {

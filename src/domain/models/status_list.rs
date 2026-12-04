@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 
+/// Minimum delay after retirement before a status list can be permanently deleted.
+pub const MIN_RETIRED_LIST_RETENTION_SECS: u64 = 90 * 24 * 60 * 60;
+
 /// Errors originating from domain validation, storage conflicts, or compression/parsing failures.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]

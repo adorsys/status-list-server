@@ -776,7 +776,9 @@ paths:
         this capability only after considering the privacy implications in §12.7.
         When retention is disabled, `?time=` requests return `404`; draft-21
         §8.4 says unsupported `time` parameters SHOULD return `501`, so this is
-        a documented implementation limitation.
+        a documented implementation limitation. If an operator permanently
+        deletes a retired list after its retention period, direct reads and
+        historical reads for that list return `404`.
       security: []
       parameters:
         - name: list_id
@@ -2333,7 +2335,8 @@ components:
         require opposite client behaviour, and only one of them is retryable.
 
         `status_list_already_exists` — a list with this `list_id` is already
-        published. **Retrying will never succeed**; choose a different `list_id`
+        published, or the ID is permanently reserved because its list was
+        deleted. **Retrying will never succeed**; choose a different `list_id`
         or update the existing list instead. When the caller owns the stored
         list, a `Location` header carries its canonical URI (the same `sub` the
         list already uses), so a racing publisher can adopt its own list

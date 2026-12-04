@@ -22,6 +22,10 @@ use database::{
     assert_registry_issuer_can_publish_first_list,
     assert_sql_allocations_are_distinct_and_rollback_exhausted,
 };
+#[cfg(any(feature = "sqlite", feature = "mysql", feature = "postgres-tests"))]
+use database::{
+    assert_status_list_id_registry_migration_backfills, status_list_id_registry_migration_index,
+};
 
 use super::fixtures;
 #[cfg(feature = "sqlite")]
@@ -229,7 +233,7 @@ async fn test_insert_with_snapshot_reserves_quota_slot_before_insert() {
             .append_query_results::<BTreeMap<String, Value>, Vec<_>, _>(vec![vec![quota_switch(
                 true,
             )]])
-            .append_exec_results([ok.clone(), ok.clone(), ok])
+            .append_exec_results([ok.clone(), ok.clone(), ok.clone(), ok])
             .into_connection(),
     );
     let store = SeaOrmStore::<StatusListRecord>::new(db_conn.clone());
@@ -245,6 +249,16 @@ async fn test_insert_with_snapshot_reserves_quota_slot_before_insert() {
         db_conn.into_transaction_log(),
         [Transaction::many([
             Statement::from_string(DatabaseBackend::Postgres, "BEGIN"),
+            Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                r#"INSERT INTO "status_list_id_registry" ("list_id", "issuer", "retired_at", "deleted_at") VALUES ($1, $2, $3, $4)"#,
+                [
+                    entity.list_id.clone().into(),
+                    entity.issuer.clone().into(),
+                    Value::from(None::<i64>),
+                    Value::from(None::<i64>),
+                ],
+            ),
             read_quota_switch(""),
             Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -309,7 +323,7 @@ async fn test_unenforced_quota_rereads_switch_under_shared_lock_and_still_counts
                 vec![quota_switch(false)],
                 vec![quota_switch(false)],
             ])
-            .append_exec_results([ok.clone(), ok])
+            .append_exec_results([ok.clone(), ok.clone(), ok])
             .into_connection(),
     );
     let store = SeaOrmStore::<StatusListRecord>::new(db_conn.clone());
@@ -323,14 +337,28 @@ async fn test_unenforced_quota_rereads_switch_under_shared_lock_and_still_counts
         panic!("expected one transaction, got {log:?}");
     };
     let statements = transaction.statements();
-    assert_eq!(statements[1], read_quota_switch(""), "{statements:?}");
     assert_eq!(
-        statements[2],
+        statements[1],
+        Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            r#"INSERT INTO "status_list_id_registry" ("list_id", "issuer", "retired_at", "deleted_at") VALUES ($1, $2, $3, $4)"#,
+            [
+                entity.list_id.into(),
+                entity.issuer.into(),
+                Value::from(None::<i64>),
+                Value::from(None::<i64>),
+            ],
+        ),
+        "ID reservation must precede quota reads: {statements:?}"
+    );
+    assert_eq!(statements[2], read_quota_switch(""), "{statements:?}");
+    assert_eq!(
+        statements[3],
         read_quota_switch(" FOR SHARE"),
         "{statements:?}"
     );
     assert_eq!(
-        statements[3],
+        statements[4],
         Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             r#"UPDATE "issuers" SET "list_count" = "list_count" + $1 WHERE "issuers"."issuer" = $2 AND "issuers"."list_count" < $3"#,
@@ -346,10 +374,16 @@ async fn test_insert_at_quota_refuses_without_inserting() {
 
     let db_conn = Arc::new(
         MockDatabase::new(DatabaseBackend::Postgres)
-            .append_exec_results([MockExecResult {
-                rows_affected: 0,
-                last_insert_id: 0,
-            }])
+            .append_exec_results([
+                MockExecResult {
+                    rows_affected: 1,
+                    last_insert_id: 0,
+                },
+                MockExecResult {
+                    rows_affected: 0,
+                    last_insert_id: 0,
+                },
+            ])
             .append_query_results::<BTreeMap<String, Value>, Vec<_>, _>(vec![
                 vec![quota_switch(true)],
                 vec![BTreeMap::from([(
@@ -376,8 +410,8 @@ async fn test_insert_at_quota_refuses_without_inserting() {
     let log = db_conn.into_transaction_log();
     let statements = format!("{log:?}");
     assert!(
-        !statements.contains("INSERT"),
-        "a refused publish must not reach its INSERT: {statements}"
+        !statements.contains("INSERT INTO \\\"status_lists\\\""),
+        "a refused publish must not insert the status list: {statements}"
     );
     assert!(
         statements.contains("ROLLBACK"),
@@ -1137,6 +1171,36 @@ async fn test_postgres_list_count_migration_backfills_existing_rows() {
         let test_db = postgres_helpers::postgres_connection_migrated(Some(steps)).await;
         assert_list_count_migration_backfills(&test_db.db, column_already_added, "Postgres").await;
     }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn test_sqlite_status_list_id_registry_migration_backfills_existing_rows() {
+    let db = fixtures::sqlite_connection_migrated(Some(
+        status_list_id_registry_migration_index() as u32
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&db, "SQLite").await;
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_status_list_id_registry_migration_backfills_existing_rows() {
+    let test_db = mysql_helpers::MysqlTestDb::start_migrated(Some(
+        status_list_id_registry_migration_index() as u32,
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&test_db.connection().await, "MySQL").await;
+}
+
+#[cfg(feature = "postgres-tests")]
+#[tokio::test]
+async fn test_postgres_status_list_id_registry_migration_backfills_existing_rows() {
+    let test_db = postgres_helpers::postgres_connection_migrated(Some(
+        status_list_id_registry_migration_index() as u32,
+    ))
+    .await;
+    assert_status_list_id_registry_migration_backfills(&test_db.db, "Postgres").await;
 }
 
 #[cfg(feature = "sqlite")]
