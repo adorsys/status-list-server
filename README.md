@@ -199,6 +199,7 @@ cargo xtask ci
 | `postgres` | `postgres`                                | app and PostgreSQL                     |
 | `mysql`    | `mysql`                                   | app and MySQL                          |
 | `sqlite`   | `sqlite`                                  | app and SQLite volume initialization   |
+| `acme`     | `memory,acme`                             | app, Pebble, and challtestsrv          |
 | `aws`      | `postgres,aws`                            | app, PostgreSQL, and AWS               |
 | `vault`    | `postgres,vault`                          | app and PostgreSQL                     |
 | `gcp`      | `postgres,gcp`                            | app and PostgreSQL                     |
