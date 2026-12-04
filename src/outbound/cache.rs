@@ -406,11 +406,7 @@ impl RedisStatusListCache {
     }
 
     fn marker_key(&self, list_id: &str) -> String {
-        // New key name so old timestamp markers from earlier releases can't fence version fills.
-        format!(
-            "{}meta:{{{}}}:version:{CACHE_SCHEMA_VERSION}",
-            self.key_prefix, list_id
-        )
+        format!("{}meta:{{{}}}:version", self.key_prefix, list_id)
     }
 
     fn circuit_error(&self, operation: &'static str) -> Option<StatusListError> {
@@ -917,7 +913,7 @@ mod redis_tests {
         );
         assert_eq!(
             cache.marker_key("list-1"),
-            "status-list-server:test:meta:{list-1}:version:v2"
+            "status-list-server:test:meta:{list-1}:version"
         );
     }
 

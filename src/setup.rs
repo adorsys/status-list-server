@@ -313,7 +313,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
 }
 
 pub const LIST_QUOTA_USAGE: &str =
-    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire|delete> [list_id...]
+    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire|delete> [list_id... | --ids-file <path> | -] [--confirm-no-live-tokens]
 
   status   show enforcement and each issuer's active and retired counts
   recount  recompute every issuer's active-list count (refused while enforced)
@@ -325,9 +325,9 @@ pub const LIST_QUOTA_USAGE: &str =
   delete   permanently delete retired lists whose retention period has passed;
            requires --confirm-no-live-tokens
 
-For retire or unretire, pass IDs directly, `-` for newline-delimited stdin,
-or `--ids-file <path>` for newline-delimited IDs from a file. Delete takes
-IDs directly, together with `--confirm-no-live-tokens`.";
+For retire, unretire, or delete, pass IDs directly, `-` for newline-delimited stdin,
+or `--ids-file <path>` for newline-delimited IDs from a file. Keep
+`--confirm-no-live-tokens` on the command line for delete; it is not an ID-file option.";
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Clone, Copy, PartialEq, Eq)]

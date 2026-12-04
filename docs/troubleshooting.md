@@ -814,11 +814,13 @@ example `kubectl exec deploy/<release> -- /app/status-list-server list-quota sta
 | `status-list-server list-quota disable` | Stops enforcing the quota                                                       |
 | `status-list-server list-quota retire <list_id>...` | Retires lists and releases quota slots in one transaction |
 | `status-list-server list-quota unretire <list_id>...` | Restores lists if the issuer stays within the cap |
-| `status-list-server list-quota delete <list_id>... --confirm-no-live-tokens` | Permanently deletes eligible retired lists and their snapshots |
+| `status-list-server list-quota delete <IDs from arguments, file, or stdin> --confirm-no-live-tokens` | Permanently deletes eligible retired lists and their snapshots |
 
-For a large retirement batch, pass `--ids-file <path>` or `-` to read one list ID per line
-from a file or standard input. Duplicate IDs in one batch are processed once. The command
-prints each changed list ID, its issuer, and that issuer's resulting active count.
+For retire, unretire, and delete, pass `--ids-file <path>` or `-` to read one list ID per line
+from a file or standard input. Duplicate IDs in one batch are processed once. Keep
+`--confirm-no-live-tokens` on the delete command line; it is not read from the ID file. Retirement
+commands print each changed list ID, its issuer, and that issuer's resulting active count; delete
+prints each deleted ID.
 
 The issuer must confirm that no live Referenced Token points to a list before the operator
 retires it. The server cannot verify token expiry. Retirement keeps the list URI and retained
