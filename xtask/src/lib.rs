@@ -406,6 +406,7 @@ enum FeatureProfile {
     #[value(name = "mysql")]
     MySql,
     Sqlite,
+    Acme,
     Aws,
     Vault,
     Gcp,
@@ -421,11 +422,12 @@ struct ProfileDefinition {
 }
 
 impl FeatureProfile {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Minimal,
         Self::Postgres,
         Self::MySql,
         Self::Sqlite,
+        Self::Acme,
         Self::Aws,
         Self::Vault,
         Self::Gcp,
@@ -458,6 +460,12 @@ impl FeatureProfile {
                 test_features: "",
                 compose_profiles: &[],
                 compose_files: &["compose/sqlite.yml"],
+            },
+            Self::Acme => ProfileDefinition {
+                features: "memory,acme",
+                test_features: "",
+                compose_profiles: &["acme"],
+                compose_files: &[],
             },
             Self::Aws => ProfileDefinition {
                 features: "postgres,aws",
@@ -509,6 +517,7 @@ impl fmt::Display for FeatureProfile {
             Self::Postgres => "postgres",
             Self::MySql => "mysql",
             Self::Sqlite => "sqlite",
+            Self::Acme => "acme",
             Self::Aws => "aws",
             Self::Vault => "vault",
             Self::Gcp => "gcp",
@@ -934,6 +943,7 @@ mod tests {
             (FeatureProfile::Postgres, &["--features", "postgres"][..]),
             (FeatureProfile::MySql, &["--features", "mysql"][..]),
             (FeatureProfile::Sqlite, &["--features", "sqlite"][..]),
+            (FeatureProfile::Acme, &["--features", "memory,acme"][..]),
             (FeatureProfile::Aws, &["--features", "postgres,aws"][..]),
             (FeatureProfile::Vault, &["--features", "postgres,vault"][..]),
             (FeatureProfile::Gcp, &["--features", "postgres,gcp"][..]),
@@ -983,6 +993,7 @@ mod tests {
                 &[][..],
                 &["compose/sqlite.yml"][..],
             ),
+            (FeatureProfile::Acme, "memory,acme", &["acme"][..], &[][..]),
             (
                 FeatureProfile::Aws,
                 "postgres,aws",
