@@ -55,7 +55,9 @@ helm dependency update ./deploy/helm/chart
 # uses its provider-neutral appVersion (-fscert). Override the tag only when
 # you want a specific cloud variant or a locally loaded image.
 helm install statuslist-local ./deploy/helm/chart \
-  -n local -f ./deploy/helm/chart/values-local.yaml
+  -n local -f ./deploy/helm/chart/values-local.yaml \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.crt=test_data/certs/dev.crt' \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.key=test_data/certs/dev.key'
 
 # 4. Verify
 kubectl get pods -n local
@@ -68,9 +70,9 @@ curl http://localhost:8002/health/ready
 ```
 
 > **Certificate caveat for local runs:** the provider-neutral `-fscert` image requires certificate
-> and signing-key files mounted into the pod. `values-local.yaml` includes disposable local sample
-> material and mounts it through `statuslist.secretMounts`; for non-local runs, provide your own
-> Secret-backed files or choose an image/provider configuration that matches your environment.
+> and signing-key files mounted into the pod. The install command loads the development fixture
+> into the fallback Secret, and `values-local.yaml` mounts it. For non-local runs, provide your own
+> Secret-backed files or choose an image variant that matches your environment.
 > See the entry "Pod `Running` but never binds the HTTP port" in `troubleshooting.md`.
 
 `values-local.yaml` only overrides what differs from the neutral defaults (disabled Ingress/ESO, NodePort/external reachability, lighter resource requests). The chart renders `statuslist-secret` by default through `statuslist.fallbackSecret.enabled=true`. If pods fail with `CreateContainerConfigError`, confirm that either the fallback Secret rendered or your ESO/existing-Secret mode creates `statuslist-secret` in the namespace. See [LOCAL_DEPLOYMENT.md](LOCAL_DEPLOYMENT.md) for a more detailed local walkthrough.
@@ -1155,29 +1157,40 @@ This identity may be shared across the cluster. Restrict who can edit this
 namespace's SecretStore and ExternalSecret until a dedicated ESO service account
 and AWS role limited to the statuslist entries are in place (tracked in #773).
 
-The `fscert` image reads a dedicated token-signing certificate and private key
-from `statuslist-token-signing`. The chart creates a cert-manager `Certificate`
-for the exact host `statuslist.eudi-adorsys.com`, issued by the
-`letsencrypt-prod` ClusterIssuer, with an ECDSA P-256 key that rotates on
-renewal, starting 30 days before expiry. Integrators that pin the public key
-must update their pin when cert-manager rotates the key. Verify that cert-manager
-and this ClusterIssuer are available before
-upgrading. cert-manager writes `tls.crt` and `tls.key` to the Secret; the pod
-mounts them as `statuslist.crt` and `statuslist.key`. Do not reuse the
-`statuslist-tls` ingress Secret for token signing. Verify
-`kubectl get certificate statuslist-token-signing -n statuslist` reports Ready
-and check the certificate-expiry alerts after deployment.
+The `fscert` image mounts `tls.crt` and `tls.key` from the signing Secret.
+The certificate bundle contains the leaf followed by one intermediate. The
+leaf carries the status-signing EKU (`1.3.6.1.5.5.7.3.45`) and
+`digitalSignature` key usage. Ingress uses its own `statuslist-tls` Secret.
 
-The public ACME certificate has the `serverAuth` extended key usage, as the
-current AWS signer does. Confirm integrator profiles accept that usage; a
-document-signing certificate requires a different issuer.
+Set `tokenSigningCertificate.duration` to a 30–90 day lifetime and
+`tokenSigningCertificate.renewBefore` to a shorter renewal lead. For example,
+a 60-day leaf with a 30-day renewal lead uses `1440h` and `720h`.
+Set the `slo.certExpiry*` thresholds to page within the remaining recovery
+window. The file-backed expiry gauge tracks the earliest expiry in the mounted
+bundle, including the intermediate.
+
+Tagged deployments require the approved root PEM at
+`docs/trust/adorsys-status-list-root.pem` and an infrastructure-managed
+Certificate with the same name as the signing Secret. The Certificate must
+be ready for its current generation. Before switching pods, a short-lived
+Job runs `check-signing` in the same digest-pinned, attested server image as the
+rollout. It verifies the two-certificate chain against the approved root, the
+exact public DNS SAN, the signing purpose, and the matching P-256 key. The deploy
+role needs access to read the Certificate, create and read the Job, and
+read the verifier pod's logs.
+
+To switch signers for a running release, stage a separately named Certificate
+and Secret. Set the `signing-material` mount's `secretName` to the staged name
+and set `tokenSigningCertificate.enabled=false` in the release overlay.
+Confirm that the previous signing Secret will survive the upgrade and keep
+it available for rollback.
 
 Once the file-backed release is stable and rollback to the AWS signer is no
 longer planned, deactivate the IAM key in `statuslist-aws-credentials`, remove
 the old app-managed ACME material, and delete the unused `REDIS_PASSWORD` from
 Secrets Manager. Keep all three until that decision. A Helm uninstall or
-rollback does not remove the `statuslist-token-signing` Secret; delete it and
-its private key manually only when no deployment still uses it.
+rollback does not remove the cert-manager signing Secret by default. Delete it and
+its private key through the infrastructure change process once no deployment uses it.
 
 Before deploying this chart to either EKS or Datev, verify that the installed
 ESO CRDs serve `external-secrets.io/v1beta1` for ExternalSecret and SecretStore.

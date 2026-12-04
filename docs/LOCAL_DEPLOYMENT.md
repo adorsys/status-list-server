@@ -135,12 +135,14 @@ kubectl create namespace local
 
 ```bash
 helm dependency update ./deploy/helm/chart
-helm install statuslist-local ./deploy/helm/chart -n local -f ./deploy/helm/chart/values-local.yaml
+helm install statuslist-local ./deploy/helm/chart -n local -f ./deploy/helm/chart/values-local.yaml \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.crt=test_data/certs/dev.crt' \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.key=test_data/certs/dev.key'
 ```
 
 > **Certificates:** the default `-fscert` image is provider-neutral and requires certificate and
-> signing-key files mounted into the pod. `values-local.yaml` includes disposable local sample
-> material and mounts it through `statuslist.secretMounts`. For non-local runs, provide your own
+> signing-key files mounted into the pod. The install command loads the development fixture
+> into the fallback Secret, and `values-local.yaml` mounts it. For non-local runs, provide your own
 > Secret-backed files or use an image variant tailored to your environment.
 
 ### 5. Verify Pods

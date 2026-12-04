@@ -891,9 +891,7 @@ jobs:
       IMAGE_VARIANT: ${{ vars.IMAGE_VARIANT || 'fscert' }}
       SOURCE_REF: ${{ needs.image-source.outputs.source_ref }}
       SOURCE_RUN_ID: ${{ needs.image-source.outputs.source_run_id }}
-      # One values list shared by the preflight helm template and the helm upgrade, so the
-      # Certificate rendered here can never drift from the one Helm later manages. Uses the
-      # literal chart path: a job `env:` value is not re-expanded by the shell.
+      # Use the same values for preflight and upgrade. Job env values do not expand $CHART_DIR.
       HELM_VALUES_ARGS: |
         -f deploy/helm/chart/values-aws.yaml
         -f deploy/helm/chart/values-production.yaml
@@ -1007,24 +1005,8 @@ jobs:
             done
           fi
 
-      - name: Prepare token-signing certificate before switching pods
-        run: |
-          set -euo pipefail
-          NAMESPACE="${{ env.HELM_NAMESPACE }}"
-          kubectl auth can-i create certificates.cert-manager.io -n "$NAMESPACE" | grep -qx yes \
-            || { echo "::error::Deploy role can't create cert-manager Certificates in $NAMESPACE"; exit 1; }
-          kubectl auth can-i patch certificates.cert-manager.io -n "$NAMESPACE" | grep -qx yes \
-            || { echo "::error::Deploy role can't patch cert-manager Certificates in $NAMESPACE"; exit 1; }
-          helm template "${{ env.HELM_RELEASE_NAME }}" "$CHART_DIR" \
-            --namespace "$NAMESPACE" \
-            $HELM_VALUES_ARGS \
-            --show-only templates/token-signing-certificate.yaml | kubectl apply -f -
-          kubectl wait certificate/statuslist-token-signing -n "$NAMESPACE" \
-            --for=condition=Ready --timeout=10m
-
-      - name: Deploy chart
-        id: deploy-chart
-        # :? on the digest: empty would silently deploy the mutable tag, and helm's error points elsewhere.
+      - name: Verify release image
+        id: release-image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1055,13 +1037,58 @@ jobs:
             exit 1
           fi
 
-          echo "Deploying ${IMAGE_BASE}:${FULL_TAG}@${IMAGE_DIGEST}"
-          echo "image-digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
-          echo "image-ref=${IMAGE_BASE}:${FULL_TAG}@${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
-
           # Verify the digest this job resolved: the tag may have moved since promote-tags checked it.
           bash scripts/verify-attestation.sh \
             "${IMAGE_BASE}@${IMAGE_DIGEST}" "$GITHUB_REPOSITORY" "$SOURCE_REF"
+
+          echo "image-tag=$FULL_TAG" >> "$GITHUB_OUTPUT"
+          echo "image-digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "image-ref=${IMAGE_BASE}:${FULL_TAG}@${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify staged token-signing certificate before switching pods
+        env:
+          SIGNING_IMAGE: ${{ steps.release-image.outputs.image-ref }}
+        run: |
+          set -euo pipefail
+          RELEASE_RESOURCES=$(helm template "$HELM_RELEASE_NAME" "$CHART_DIR" \
+            --namespace "$HELM_NAMESPACE" $HELM_VALUES_ARGS |
+            yq -o=json 'select(.kind == "Deployment" or .kind == "Certificate")')
+          SIGNING_SECRET=$(jq -ser '
+            [.[] | select(.kind == "Deployment") | .spec.template.spec.volumes[]? |
+             select(.name == "signing-material") | .secret.secretName] |
+            if length == 1 then .[0] | select(type == "string" and length > 0) else empty end
+          ' <<< "$RELEASE_RESOURCES") || {
+            echo "::error::The release must select one signing-material Secret"
+            exit 1
+          }
+          if ! jq -se --arg name "$SIGNING_SECRET" '
+            all(.[]; .kind != "Certificate" or .spec.secretName != $name)
+          ' <<< "$RELEASE_RESOURCES" >/dev/null; then
+            echo "::error::The signing Certificate must be managed outside the app release"
+            exit 1
+          fi
+          if ! jq -se '
+            [.[] | select(.kind == "Deployment") | .spec.template.spec.containers[].env[]? |
+             select(.name == "APP_SERVER__CERT__EKU") | .value] == ["1,3,6,1,5,5,7,3,45"]
+          ' <<< "$RELEASE_RESOURCES" >/dev/null; then
+            echo "::error::The EKS release must use the status-signing EKU"
+            exit 1
+          fi
+          python3 scripts/verify-signing-preflight.py \
+            "$HELM_NAMESPACE" docs/trust/adorsys-status-list-root.pem "$SIGNING_SECRET" "$PUBLIC_HOST" "$SIGNING_IMAGE"
+
+      - name: Deploy chart
+        id: deploy-chart
+        # :? on the digest: empty would silently deploy the mutable tag, and helm's error points elsewhere.
+        env:
+          FULL_TAG: ${{ steps.release-image.outputs.image-tag }}
+          IMAGE_DIGEST: ${{ steps.release-image.outputs.image-digest }}
+          IMAGE_REF: ${{ steps.release-image.outputs.image-ref }}
+        run: |
+          set -euo pipefail
+          echo "Deploying $IMAGE_REF"
+          echo "image-digest=$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "image-ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
 
           # FULL_TAG carries the variant suffix; the bare tag could hold any feature set.
           # Record each ExternalSecret's refreshTime so the verify step can prove this deploy reconciled.
