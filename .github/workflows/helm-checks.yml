@@ -20,6 +20,7 @@ on:
       - '.trivyignore.yaml'
       - 'scripts/verify-image-reference.sh'
       - 'scripts/check-helm-prometheus.sh'
+      - 'scripts/check-helm-collector.py'
       - 'scripts/check-dashboard-drift.sh'
       - 'scripts/render-helm-templates.sh'
       - 'scripts/validate-alertmanager-crd.sh'
@@ -71,6 +72,7 @@ jobs:
               - '.trivyignore.yaml'
               - 'scripts/verify-image-reference.sh'
               - 'scripts/check-helm-prometheus.sh'
+              - 'scripts/check-helm-collector.py'
               - 'scripts/check-dashboard-drift.sh'
               - 'scripts/render-helm-templates.sh'
               - 'scripts/validate-alertmanager-crd.sh'
@@ -276,99 +278,9 @@ jobs:
           helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
-      - name: Render Helm chart
-        env:
-          APP_DATABASE_PORT: "5432"
-        run: |
-          helm template statuslist "$CHART_DIR" \
-            --set-string statuslist.env.APP_MANAGEMENT_AUTH__AUDIENCES=https://helm-ci.invalid/api/v1 \
-            --set statuslist.issuerRegistry.volume.configMap.name=helm-ci-issuers \
-            --set-string statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16 \
-            --namespace statuslist \
-            --set-string statuslist.env.APP_DATABASE__PORT="${APP_DATABASE_PORT}" \
-            > /tmp/statuslist-rendered.yaml
-
-      - name: Render and check the portal telemetry release
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          import shlex
-          import subprocess
-          import yaml
-
-          deploy = yaml.safe_load(Path(".github/workflows/deploy.yml").read_text())
-          release = deploy["env"]
-          args = shlex.split(deploy["jobs"]["deploy"]["env"]["HELM_VALUES_ARGS"])
-          namespace = release["HELM_NAMESPACE"]
-          rendered = subprocess.check_output([
-              "helm", "template", release["HELM_RELEASE_NAME"], os.environ["CHART_DIR"],
-              "--namespace", namespace, *args,
-              "-f", "deploy/helm/chart/values-portal-telemetry.yaml",
-          ], text=True)
-          Path("/tmp/statuslist-portal-rendered.yaml").write_text(rendered)
-
-          documents = [doc for doc in yaml.safe_load_all(rendered) if isinstance(doc, dict)]
-          policies = [doc for doc in documents if doc["kind"] == "NetworkPolicy"]
-          server = next(policy for policy in policies
-                        if policy["metadata"]["name"].endswith("-network-policy"))
-          collector = next(policy for policy in policies
-                           if policy["metadata"]["name"].endswith("-opentelemetry-collector"))
-          portal = next(
-              peer for rule in server["spec"]["ingress"]
-              if {"port": 8002, "protocol": "TCP"} in rule.get("ports", [])
-              for peer in rule.get("from", [])
-              if peer.get("podSelector", {}).get("matchLabels", {}).get("app.kubernetes.io/name")
-              == "status-list-portal"
-          )
-          assert portal["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "status-list-portal"
-          assert collector["metadata"]["namespace"] == server["metadata"]["namespace"]
-          server_labels = server["spec"]["podSelector"]["matchLabels"]
-          server_peer = {"podSelector": {"matchLabels": {
-              key: server_labels[key] for key in ("app.kubernetes.io/name", "app.kubernetes.io/instance")
-          }}}
-          for port, peer in [(4317, server_peer), (4318, portal)]:
-              assert any(
-                  {"port": port, "protocol": "TCP"} in rule.get("ports", [])
-                  and peer in rule.get("from", [])
-                  for rule in collector["spec"]["ingress"]
-              ), f"collector must admit {peer} on TCP {port}"
-          PY
-
-      - name: Extract rendered Helm Collector configs
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import yaml
-
-          for suffix in ("", "-portal"):
-              rendered = Path(f"/tmp/statuslist{suffix}-rendered.yaml")
-              for document in yaml.safe_load_all(rendered.read_text()):
-                  if not isinstance(document, dict):
-                      continue
-                  metadata = document.get("metadata") or {}
-                  if (
-                      document.get("kind") == "ConfigMap"
-                      and metadata.get("name", "").endswith("-opentelemetry-collector")
-                  ):
-                      data = document.get("data", {})
-                      content = data.get("relay") or data.get("config.yaml")
-                      if content:
-                          Path(f"/tmp/helm-otel-collector{suffix}.yaml").write_text(content)
-                          break
-              else:
-                  raise SystemExit(f"rendered Helm Collector ConfigMap was not found in {rendered}")
-          PY
-
-      - name: Validate rendered Helm Collector configs
-        run: |
-          set -euo pipefail
-          for config in /tmp/helm-otel-collector{,-portal}.yaml; do
-            docker run --rm \
-              -v "$config:/etc/otelcol/config.yaml:ro" \
-              otel/opentelemetry-collector-contrib:0.158.0@sha256:c5918f78992ee73b0d6f0e599423ac5ec52dd5d9726733114d6eca53d5a32ed5 \
-              validate --config /etc/otelcol/config.yaml
-          done
+      - name: Validate Helm Collector configs and portal ingress
+        run: >-
+          python3 scripts/check-helm-collector.py "$CHART_DIR" otel/opentelemetry-collector-contrib:0.158.0@sha256:c5918f78992ee73b0d6f0e599423ac5ec52dd5d9726733114d6eca53d5a32ed5
 
   prometheus-rules-validation:
     name: Prometheus Rules & Dashboard Validation

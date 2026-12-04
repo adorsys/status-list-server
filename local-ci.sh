@@ -547,30 +547,7 @@ otel_validation() {
     run docker manifest inspect "$JAEGER_IMAGE" >/dev/null
     run docker run --rm -v "$PWD/deploy/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro" "$OTEL_COLLECTOR_IMAGE" validate --config /etc/otelcol/config.yaml
     helm_deps
-    helm template statuslist "$CHART_DIR" \
-        --set-string statuslist.env.APP_MANAGEMENT_AUTH__AUDIENCES=https://helm-ci.invalid/api/v1 \
-        --set statuslist.issuerRegistry.volume.configMap.name=helm-ci-issuers \
-        --set-string statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16 \
-        --namespace statuslist --set-string statuslist.env.APP_DATABASE__PORT="5432" > "$RUNNER_TEMP/statuslist-rendered.yaml"
-    python3 - <<'PY2'
-from pathlib import Path
-import os, yaml
-work = Path(os.environ['RUNNER_TEMP'])
-rendered = work / 'statuslist-rendered.yaml'
-for document in yaml.safe_load_all(rendered.read_text()):
-    if not isinstance(document, dict):
-        continue
-    metadata = document.get('metadata') or {}
-    if document.get('kind') == 'ConfigMap' and metadata.get('name', '').endswith('-opentelemetry-collector'):
-        data = document.get('data', {})
-        content = data.get('relay') or data.get('config.yaml')
-        if content:
-            (work / 'helm-otel-collector.yaml').write_text(content)
-            break
-else:
-    raise SystemExit('rendered Helm Collector ConfigMap was not found')
-PY2
-    run docker run --rm -v "$RUNNER_TEMP/helm-otel-collector.yaml:/etc/otelcol/config.yaml:ro" "$OTEL_COLLECTOR_IMAGE" validate --config /etc/otelcol/config.yaml
+    run python3 scripts/check-helm-collector.py "$CHART_DIR" "$OTEL_COLLECTOR_IMAGE"
 }
 
 prometheus_validation() {
