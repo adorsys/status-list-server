@@ -44,3 +44,19 @@ jobs:
           tool: cargo-audit@0.22.2
 
       - run: cargo audit
+
+  chrono-dependents:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install stable toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+
+      - name: Check which crates compile chrono
+        run: bash scripts/check-chrono-dependents.sh
