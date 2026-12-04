@@ -135,30 +135,6 @@ fn list_quota_ids(args: &[String]) -> Result<Vec<String>> {
     })
 }
 
-#[cfg(test)]
-mod list_quota_cli_tests {
-    use super::list_quota_ids;
-
-    #[test]
-    fn accepts_direct_ids_and_rejects_ambiguous_input() {
-        assert_eq!(
-            list_quota_ids(&["first".into(), "second".into()]).unwrap(),
-            ["first", "second"]
-        );
-        assert!(list_quota_ids(&["-".into(), "first".into()]).is_err());
-        assert!(list_quota_ids(&["--ids-file".into()]).is_err());
-    }
-
-    #[test]
-    fn reads_newline_delimited_ids_from_file() {
-        let path = std::env::temp_dir().join(format!("list-quota-{}.txt", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "first\n\n second \n").unwrap();
-        let ids = list_quota_ids(&["--ids-file".into(), path.to_str().unwrap().into()]).unwrap();
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(ids, ["first", "second"]);
-    }
-}
-
 #[cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
 async fn export_issuers(args: &[String]) -> Result<()> {
     use sea_orm::Database;
@@ -215,6 +191,30 @@ fn write_issuer_export(output: &str, yaml: &str, force: bool) -> Result<()> {
 #[cfg(not(any(feature = "postgres", feature = "mysql", feature = "sqlite")))]
 async fn export_issuers(_: &[String]) -> Result<()> {
     Err(eyre!("issuer export requires a SQL database feature"))
+}
+
+#[cfg(test)]
+mod list_quota_cli_tests {
+    use super::list_quota_ids;
+
+    #[test]
+    fn accepts_direct_ids_and_rejects_ambiguous_input() {
+        assert_eq!(
+            list_quota_ids(&["first".into(), "second".into()]).unwrap(),
+            ["first", "second"]
+        );
+        assert!(list_quota_ids(&["-".into(), "first".into()]).is_err());
+        assert!(list_quota_ids(&["--ids-file".into()]).is_err());
+    }
+
+    #[test]
+    fn reads_newline_delimited_ids_from_file() {
+        let path = std::env::temp_dir().join(format!("list-quota-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "first\n\n second \n").unwrap();
+        let ids = list_quota_ids(&["--ids-file".into(), path.to_str().unwrap().into()]).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(ids, ["first", "second"]);
+    }
 }
 
 #[cfg(all(test, any(feature = "postgres", feature = "mysql", feature = "sqlite")))]
