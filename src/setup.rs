@@ -508,10 +508,6 @@ type BuildStateResult = (AppState,);
 async fn build_state_impl(config: &AppConfig) -> EyeResult<BuildStateResult> {
     // Validate operator input before connecting to the database or running migrations.
     let tiers = Arc::new(config.tier_limits()?);
-    #[cfg_attr(
-        not(any(feature = "memory", feature = "history")),
-        allow(unused_variables)
-    )]
     let issuer_registry = Arc::new(
         match config.management_auth.issuers_file.as_deref() {
             Some(path) if !path.is_empty() => {
@@ -535,18 +531,8 @@ async fn build_state_impl(config: &AppConfig) -> EyeResult<BuildStateResult> {
     // Kept so the readiness probe can reach the real DB, which the ports hide.
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     let db_arc: Option<Arc<SwappableDatabaseConnection>>;
-    // Some feature profiles have only the in-memory backend; in those profiles
-    // the database match below diverges before these values are consumed.
-    #[cfg_attr(
-        not(any(feature = "memory", feature = "history")),
-        allow(unused_variables)
-    )]
     let aggregation_withheld_from: HashSet<Issuer>;
     // Why all tokens must leave out `aggregation_uri`, when they must.
-    #[cfg_attr(
-        not(any(feature = "memory", feature = "history")),
-        allow(unused_variables)
-    )]
     let aggregation_withheld: Option<String>;
     // The dynamic trust source behind the composite resolver: `Some` only in
     // the hosted profile, where registrations live in durable SQL storage.
@@ -756,10 +742,6 @@ async fn build_state_impl(config: &AppConfig) -> EyeResult<BuildStateResult> {
     };
 
     #[cfg(not(feature = "acme"))]
-    #[cfg_attr(
-        not(any(feature = "memory", feature = "history")),
-        allow(unreachable_code)
-    )]
     let (cert_provider, _cert_manager_opt): (Arc<dyn CertificateProvider>, Option<()>) = {
         use crate::outbound::cert::{InlineCertificateProvider, ReloadingCertificateProvider};
 
@@ -1604,11 +1586,16 @@ fn advertised_aggregation_uri(
     Ok(uri)
 }
 
+/// Starts the background task that deletes expired historical snapshots.
+///
+/// # Errors
+///
+/// Fails if snapshots are enabled and `cron_schedule` is invalid.
 pub async fn setup_snapshot_cleanup_scheduler(
     app_state: AppState,
     cron_schedule: &str,
 ) -> color_eyre::Result<()> {
-    use tokio_cron_scheduler::{Job, JobScheduler};
+    use crate::utils::scheduler::{self, CronSchedule};
     use tracing::{error, info, warn};
 
     if app_state.snapshot_retention_secs == 0 {
@@ -1618,22 +1605,22 @@ pub async fn setup_snapshot_cleanup_scheduler(
         return Ok(());
     }
 
-    let scheduler = JobScheduler::new().await?;
-
-    scheduler
-        .add(Job::new_async(cron_schedule, move |_, _| {
+    let schedule = CronSchedule::parse(cron_schedule)?;
+    scheduler::spawn(
+        "snapshot-cleanup",
+        schedule,
+        Arc::new(time::OffsetDateTime::now_utc),
+        move || {
             let app_state = app_state.clone();
-            Box::pin(async move {
+            async move {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
                 let cutoff = now - app_state.snapshot_retention_secs as i64;
 
-                match app_state
-                    .service
-                    .cleanup_snapshots(cutoff)
-                    .await
-                {
+                match app_state.service.cleanup_snapshots(cutoff).await {
                     Ok(deleted) => {
-                        info!("Cleaned up {deleted} historical status list snapshots older than {cutoff}");
+                        info!(
+                            "Cleaned up {deleted} historical status list snapshots older than {cutoff}"
+                        );
                     }
                     // Expected now and then; the next run retries, so warn instead of paging.
                     Err(crate::domain::models::status_list::StatusListError::Contention {
@@ -1649,11 +1636,9 @@ pub async fn setup_snapshot_cleanup_scheduler(
                         error!("Failed to clean up historical snapshots: {e:?}");
                     }
                 }
-            })
-        })?)
-        .await?;
-
-    scheduler.start().await?;
+            }
+        },
+    );
     info!("Historical snapshot cleanup scheduler started with schedule: {cron_schedule}");
     Ok(())
 }
