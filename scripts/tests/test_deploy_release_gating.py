@@ -423,6 +423,21 @@ class DeployReleaseGatingTest(unittest.TestCase):
             with self.subTest(promote_tags=result):
                 self.assertFalse(self.runs("deploy", {**_FINAL_GREEN, **_outcome(promote_tags=result)}))
 
+    def test_signing_preflight_and_rollout_share_verified_image_digest(self) -> None:
+        steps = {step["name"]: step for step in self.jobs["deploy"]["steps"]}
+        names = list(steps)
+        verify = "Verify release image"
+        preflight = "Verify staged token-signing certificate before switching pods"
+        deploy = "Deploy chart"
+        self.assertLess(names.index(verify), names.index(preflight))
+        self.assertLess(names.index(preflight), names.index(deploy))
+        self.assertIn("verify-attestation.sh", steps[verify]["run"])
+        self.assertEqual(
+            steps[preflight]["env"]["SIGNING_IMAGE"], steps[deploy]["env"]["IMAGE_REF"],
+        )
+        self.assertIn(' "$SIGNING_IMAGE"', steps[preflight]["run"])
+        self.assertEqual(steps[deploy]["env"]["IMAGE_DIGEST"], "${{ steps.release-image.outputs.image-digest }}")
+
     def test_deploy_checks_the_published_surface_after_the_release_settles(self) -> None:
         names = [step["name"] for step in self.jobs["deploy"]["steps"]]
         check = names.index("Check the published surface")

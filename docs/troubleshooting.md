@@ -437,6 +437,50 @@ writing it to the store/mount.
 
 ---
 
+### Signing certificate lacks the status-signing extended key usage
+
+**When you see this:** At startup, or in a `rotation_failed` log after a file change, when the
+`-fscert` image loads its certificate. Strings include:
+
+- `signing certificate lacks extended key usage 1.3.6.1.5.5.7.3.45`
+- `signing certificate lacks digitalSignature key usage`
+- `signing certificate includes anyExtendedKeyUsage`
+- `signing certificate is not valid before ...`
+- `signing certificate expired at ...`
+- `server.cert.eku '...' is not a valid object identifier`
+
+**Root cause:** Builds without the `acme` feature require the leaf certificate (the first PEM
+block) to list the OID from `APP_SERVER__CERT__EKU`, by default id-kp-oauthStatusSigning
+(`1.3.6.1.5.5.7.3.45`) and include `digitalSignature`. The server rejects
+`anyExtendedKeyUsage` even if the leaf also lists the required OID. A
+certificate from Let's Encrypt or a CA profile without the required purpose
+is rejected. An `APP_SERVER__CERT__EKU` override changes the required purpose.
+Every certificate in a file or inline signing chain must be within its
+validity period when loaded. A failed reload keeps the previous signing chain
+active until its earliest certificate expiry.
+
+**Diagnostics:**
+
+```bash
+openssl x509 -in tls.crt -noout -dates -ext extendedKeyUsage,keyUsage
+openssl storeutl -noout -text -certs tls.crt | grep -E 'Subject:|Not (Before|After)'
+```
+
+**Fix:** Issue the signing certificate from a CA profile that adds `1.3.6.1.5.5.7.3.45` to the
+extended key usage, and remove any stale `APP_SERVER__CERT__EKU` override. For a local
+self-signed certificate, add `-addext keyUsage=digitalSignature -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45` to
+`openssl req -x509`, or use `demo/generate-dev-cert.py`.
+
+If a mounted signing chain is rejected because a certificate is not yet valid,
+the watcher keeps the active signer and re-reads the mounted certificate and
+key when the latest `notBefore` in the replacement chain is reached. The
+replacement must pass validation before it becomes active.
+
+**Prevention:** Check the extended key usage of a new certificate before writing it to the
+mount or store.
+
+---
+
 ### Vault token renewal / re-authentication failures
 
 **When you see this:** Runtime only (Vault is used as the crypto-material backend). The client
@@ -584,8 +628,9 @@ kubectl get deploy -n <namespace> <release>-status-list-server-deployment \
   **or**
 - Use the `-fscert` image and provide matching certificate + signing-key files through
   `statuslist.secretMounts`, setting `APP_SERVER__CERT__STORE__CERTIFICATE_PATH` and
-  `APP_SERVER__CERT__STORE__SIGNING_KEY_PATH` from that mounted Secret. See `values-local.yaml`
-  for a ready-to-run local example and `values.yaml` for the generic `secretMounts` shape.
+  `APP_SERVER__CERT__STORE__SIGNING_KEY_PATH` from that mounted Secret. See the [local Helm quick start](LOCAL_DEPLOYMENT.md#4-deploy) for the install command
+  that supplies the development certificate and key, and `values.yaml` for the generic
+  `secretMounts` shape.
 
 **Prevention:** For any local/dev run, decide up front whether you want automated ACME issuance
 or static certificate files. Use an ACME-enabled image only when DNS credentials are configured;
@@ -1087,6 +1132,9 @@ For quick grep, the application emits these verbatim:
 - `... material must be PEM text`
 - `failed to read certificate|signing key PEM file '...'`
 - `store certificate key '...' was not found` / `store signing key '...' was not found`
+- `signing certificate lacks extended key usage ...` / `server.cert.eku '...' is not a valid object identifier`
+- `signing certificate lacks digitalSignature key usage` / `signing certificate includes anyExtendedKeyUsage`
+- `signing certificate is not valid before ...` / `signing certificate expired at ...`
 - `readiness check failed` (WARN)
 - `list_quota_exceeded` / `issuer already has N status lists; the configured maximum is M`
 - `limits.max_lists_per_issuer must be greater than 0`
