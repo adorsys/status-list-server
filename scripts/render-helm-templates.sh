@@ -24,7 +24,10 @@ helm lint "$CHART_DIR" -f "$CHART_DIR"/values-aws.yaml -f "$CHART_DIR"/values-pr
 helm lint "$CHART_DIR" -f "$CHART_DIR"/values-aws.yaml -f "$CHART_DIR"/values-production.yaml -f "$CHART_DIR"/values-fscert.yaml -f "$CHART_DIR"/values-datev-staging.yaml
 helm lint "$CHART_DIR" -f "$CHART_DIR"/values-envoy-gateway.yaml
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values.yaml --output-dir "${RENDER_TEMP}/rendered/default"
-helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-local.yaml --output-dir "${RENDER_TEMP}/rendered/local"
+helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-local.yaml \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.crt=test_data/certs/dev.crt' \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.key=test_data/certs/dev.key' \
+  --output-dir "${RENDER_TEMP}/rendered/local"
 helm template status-list-server "$CHART_DIR" -f "$CHART_DIR"/values-hosted.yaml \
   --namespace hosted-ci \
   --set statuslist.ingress.externalDnsHostname=sandbox.helm-ci.invalid \
@@ -135,7 +138,7 @@ fi
 if [ -f "$DATEV_HPA" ]; then
   echo "ERROR: Datev staging must not render an HPA"; exit 1
 fi
-if [ ! -f "$DATEV_CERTIFICATE" ] || ! grep -q 'name: statuslist-token-signing' "$DATEV_CERTIFICATE"; then
+if [ ! -f "$DATEV_CERTIFICATE" ] || ! grep -q 'name: "statuslist-token-signing"' "$DATEV_CERTIFICATE"; then
   echo "ERROR: Datev staging must render the dedicated signing Certificate"; exit 1
 fi
 if ! grep -q 'statuslist.eudi-adorsys.com' "$DATEV_CERTIFICATE"; then
@@ -147,6 +150,29 @@ fi
 if ! grep -q 'secretName: statuslist-token-signing' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must mount the dedicated signing Secret"; exit 1
 fi
+STEP_CERTIFICATE=$(helm template status-list-server "$CHART_DIR" \
+  --show-only templates/token-signing-certificate.yaml \
+  --set tokenSigningCertificate.enabled=true \
+  --set tokenSigningCertificate.name=custom-token-signing \
+  --set tokenSigningCertificate.dnsName=statuslist.helm-ci.invalid \
+  --set tokenSigningCertificate.issuerName=test-signing \
+  --set tokenSigningCertificate.issuerKind=StepIssuer \
+  --set tokenSigningCertificate.issuerGroup=certmanager.step.sm \
+  --set-string tokenSigningCertificate.duration=1440h \
+  --set-string tokenSigningCertificate.renewBefore=720h \
+  --set-string 'tokenSigningCertificate.usages[0]=digital signature')
+CERT_DISABLED=$(helm template status-list-server "$CHART_DIR" \
+  --set tokenSigningCertificate.enabled=false)
+if grep -q '^kind: Certificate$' <<< "$CERT_DISABLED"; then
+  echo "ERROR: disabled token signing must not render a Certificate"; exit 1
+fi
+for field in 'duration: "1440h"' 'renewBefore: "720h"' 'kind: "StepIssuer"' \
+  'group: "certmanager.step.sm"' 'rotationPolicy: Always' '- digital signature' \
+  'name: "custom-token-signing"' 'secretName: "custom-token-signing"'; do
+  if ! grep -Fq -- "$field" <<< "$STEP_CERTIFICATE"; then
+    echo "ERROR: Step signing Certificate must render $field"; exit 1
+  fi
+done
 if [ ! -f "$DATEV_SECRET_STORE" ]; then
   echo "ERROR: Datev staging must render a namespaced SecretStore"; exit 1
 fi
@@ -189,8 +215,10 @@ fi
 if grep -q 'name: AWS_SHARED_CREDENTIALS_FILE' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not mount AWS signer credentials"; exit 1
 fi
-# fscert signs from a file, so no ACME cert env may render (STORE__* paths are the file-backed settings it needs).
-if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|EKU|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
+if ! grep -A1 'name: APP_SERVER__CERT__EKU$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "1,3,6,1,5,5,7,3,45"'; then
+  echo "ERROR: Datev staging must render the status-signing EKU"; exit 1
+fi
+if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not render ACME certificate env"; exit 1
 fi
 helm template status-list-server "$CHART_DIR" \

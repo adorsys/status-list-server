@@ -6018,6 +6018,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pki-types",
+ "rustls-webpki",
  "sea-orm",
  "sea-orm-migration",
  "sec1",

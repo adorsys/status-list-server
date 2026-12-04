@@ -19,7 +19,7 @@ use crate::config::TelemetryConfig;
 use crate::domain::models::tier::{IssuerTier, IssuerUsage};
 
 #[cfg(test)]
-static METRICS_TEST_LOCK: Mutex<()> = Mutex::new(());
+static METRICS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Lets cached instrument handles notice a newly installed meter provider.
 static METER_PROVIDER_GENERATION: AtomicU64 = AtomicU64::new(0);
 static ROTATION_METRICS: OnceLock<Mutex<Option<(u64, RotationMetrics)>>> = OnceLock::new();
@@ -36,6 +36,7 @@ pub(crate) const CERT_TIME_TO_EXPIRY_METRIC: &str = "cert_time_to_expiry_seconds
 struct RotationMetrics {
     total: Counter<u64>,
     last_success_timestamp: Gauge<f64>,
+    last_failure_timestamp: Gauge<f64>,
 }
 
 #[derive(Clone)]
@@ -138,10 +139,13 @@ pub(crate) fn cached_instruments<T: Clone>(
 }
 
 #[cfg(test)]
-pub(crate) fn metrics_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    METRICS_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+pub(crate) fn metrics_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    METRICS_TEST_LOCK.blocking_lock()
+}
+
+#[cfg(test)]
+pub(crate) async fn metrics_test_lock_async() -> tokio::sync::MutexGuard<'static, ()> {
+    METRICS_TEST_LOCK.lock().await
 }
 
 fn rotation_metrics() -> RotationMetrics {
@@ -155,6 +159,11 @@ fn rotation_metrics() -> RotationMetrics {
             last_success_timestamp: meter
                 .f64_gauge("credential_rotation_last_success_timestamp")
                 .with_description("Unix timestamp of the last successful credential rotation.")
+                .with_unit("s")
+                .build(),
+            last_failure_timestamp: meter
+                .f64_gauge("credential_rotation_last_failure_timestamp")
+                .with_description("Unix timestamp of the last failed credential rotation.")
                 .with_unit("s")
                 .build(),
         }
@@ -171,15 +180,16 @@ pub(crate) fn record_rotation(target: &'static str, success: bool) {
 
     instruments.total.add(1, &attrs);
 
-    if success {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs_f64())
-            .unwrap_or_default();
-        instruments
-            .last_success_timestamp
-            .record(timestamp, &[KeyValue::new("target", target)]);
-    }
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs_f64())
+        .unwrap_or_default();
+    let gauge = if success {
+        &instruments.last_success_timestamp
+    } else {
+        &instruments.last_failure_timestamp
+    };
+    gauge.record(timestamp, &[KeyValue::new("target", target)]);
 }
 
 pub(crate) type InstrumentSlot<T> = OnceLock<Mutex<Option<(u64, T)>>>;
@@ -584,7 +594,8 @@ mod tests {
             .expect("tokio runtime")
             .block_on(metrics_handler(registry));
         assert!(rendered.contains("credential_rotation_total"));
-        assert!(rendered.contains("credential_rotation_last_success_timestamp"));
+        assert!(rendered.contains("credential_rotation_last_success_timestamp_seconds{"));
+        assert!(rendered.contains("credential_rotation_last_failure_timestamp_seconds{"));
         assert!(rendered.contains("target=\"token_signing_key\""));
         assert!(rendered.contains("outcome=\"success\""));
         assert!(rendered.contains("outcome=\"failure\""));

@@ -2327,6 +2327,12 @@ fn release_overlays_load_as_a_hosted_application_config() {
         return;
     };
     let env = rendered_env(&rendered);
+    assert_eq!(
+        env.iter()
+            .find(|(name, _)| name == "APP_SERVER__CERT__EKU")
+            .map(|(_, value)| value.as_str()),
+        Some("1,3,6,1,5,5,7,3,45"),
+    );
     let overrides = env
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))

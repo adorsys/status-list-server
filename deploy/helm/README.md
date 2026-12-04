@@ -44,7 +44,7 @@ For production, pin the exact artifact by digest rather than tag. A digest is va
 * `mysql.auth.username`, `mysql.auth.database`, `mysql.service.port`: connection defaults for an external MySQL database after `APP_DATABASE__HOST` is set.
 * `statuslist.image.variant`: selected image variant when no explicit `tag` or `digest` is set (`fscert`, `aws`, `gcp`, `azure`, or `vault`).
 * `statuslist.image.digest`: takes precedence over `statuslist.image.tag` and renders `repository@digest`.
-* `tokenSigningCertificate`: optionally creates a dedicated cert-manager Certificate and Secret for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`; `issuerKind` (default `ClusterIssuer`) and `issuerGroup` (default `cert-manager.io`) make the issuer configurable. `renewBefore` defaults to 30 days. The EKS overlay uses this setting.
+* `tokenSigningCertificate`: optionally renders a cert-manager Certificate for file-backed token signing. Set `enabled`, `dnsName`, and `issuerName`. The `name` sets both the Certificate name and the signing Secret name. The optional `usages` list overrides cert-manager's default key usages. The `issuerKind` defaults to `ClusterIssuer`, `issuerGroup` defaults to `cert-manager.io`, and `renewBefore` defaults to 30 days. Set `duration` to request a particular leaf lifetime. See the [deployment runbook](../../docs/deployment-runbook.md).
 
 ## Configure Your Secrets
 
@@ -282,7 +282,7 @@ These steps assume the mounts from `values-rotation-example.yaml`.
 
 #### Signing certificate and key
 
-1. Create the new key and certificate, for example `openssl req -x509 -newkey rsa:4096 -keyout new.key -out new.crt`.
+1. Create the new key and certificate, for example `openssl req -x509 -newkey rsa:4096 -keyout new.key -out new.crt -addext keyUsage=digitalSignature -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45`.
 2. Replace them in the external secret store. ESO syncs them to `statuslist-token-keys` and Kubernetes updates the mounted files; data-only syncs don't trigger a rollout.
 3. On its next poll the server reloads both files.
 4. Check the mounted files: `kubectl exec <pod> -- ls -la /etc/secrets/token-keys/`.
@@ -416,7 +416,8 @@ Before the server reports ready it needs its token-signing key and issuer certif
 ```bash
 openssl genpkey -algorithm ED25519 -out signing-key.pem
 openssl req -new -x509 -key signing-key.pem -out issuer-cert.pem -days 365 \
-  -subj "/CN=statuslist.example.com"
+  -subj "/CN=statuslist.example.com" \
+  -addext keyUsage=digitalSignature -addext extendedKeyUsage=1.3.6.1.5.5.7.3.45
 
 kubectl -n statuslist create secret generic signing-credentials \
   --from-file=certificate=issuer-cert.pem \
@@ -480,7 +481,7 @@ curl -s http://localhost:8002/health/ready
 
 `/health/ready` (admin listener, port 8002) reflects dependency health (database reachable, certificate material loadable) and is the readiness gate for a release.
 
-For local development with a local cluster, use [`chart/values-local.yaml`](chart/values-local.yaml) and follow the same `helm upgrade --install` flow.
+For local development with a local cluster, follow the [local Helm quick start](../../docs/LOCAL_DEPLOYMENT.md), which supplies the development signing certificate and key.
 
 ## Alerting
 
