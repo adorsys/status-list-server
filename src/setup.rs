@@ -80,7 +80,7 @@ use crate::outbound::cache::{CachingCredentialRepo, DisabledStatusListCache, Mok
 #[cfg(feature = "acme")]
 use crate::outbound::cert::AcmeCertificateProvider;
 #[cfg(not(feature = "acme"))]
-use crate::outbound::cert::ReloadingCertificateProvider;
+use crate::outbound::cert::{CertificateNotYetValid, ReloadingCertificateProvider};
 #[cfg(all(feature = "gcp", not(feature = "vault")))]
 use crate::outbound::gcp_secret::GcpSecretManagerClient;
 #[cfg(feature = "memory")]
@@ -276,7 +276,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
         ],
         Duration::from_secs(config.watcher.poll_interval_secs),
     )
-    .spawn(TARGET_TOKEN_SIGNING_KEY, move || {
+    .spawn_with_retry(TARGET_TOKEN_SIGNING_KEY, move || {
         let provider = provider.clone();
         let certificate_path = certificate_path.clone();
         let signing_key_path = signing_key_path.clone();
@@ -297,6 +297,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
                         rotation.target = TARGET_TOKEN_SIGNING_KEY,
                         "token signing material rotation succeeded"
                     );
+                    None
                 }
                 Err(err) => {
                     record_rotation(TARGET_TOKEN_SIGNING_KEY, false);
@@ -306,6 +307,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
                         error = %err,
                         "token signing material rotation failed"
                     );
+                    CertificateNotYetValid::retry_delay(&err)
                 }
             }
         }
@@ -747,15 +749,23 @@ async fn build_state_impl(config: &AppConfig) -> EyeResult<BuildStateResult> {
             key_inline,
         ) {
             (Some(cp), Some(kp), None, None) => {
-                let p = ReloadingCertificateProvider::from_files(cp.to_owned(), kp.to_owned())
-                    .await
-                    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
+                let p = ReloadingCertificateProvider::from_files(
+                    cp.to_owned(),
+                    kp.to_owned(),
+                    &config.server.cert.eku,
+                )
+                .await
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?;
                 spawn_cert_rotation(config.clone(), p.clone());
                 Arc::new(p)
             }
             (None, None, Some(ci), Some(ki)) => Arc::new(
-                InlineCertificateProvider::new(ci.to_owned(), ki.to_owned())
-                    .map_err(|e| color_eyre::eyre::eyre!("{e}"))?,
+                InlineCertificateProvider::new(
+                    ci.to_owned(),
+                    ki.to_owned(),
+                    &config.server.cert.eku,
+                )
+                .map_err(|e| color_eyre::eyre::eyre!("{e}"))?,
             ),
             _ if has_fs && has_inline => {
                 return Err(color_eyre::eyre::eyre!(
@@ -1965,6 +1975,108 @@ mod general_tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Static certificate modes require the configured status-signing EKU.
+    #[cfg(not(feature = "acme"))]
+    fn status_signing_certified_key() -> rcgen::CertifiedKey<rcgen::KeyPair> {
+        status_signing_certified_key_from(time::OffsetDateTime::UNIX_EPOCH)
+    }
+
+    #[cfg(not(feature = "acme"))]
+    fn status_signing_certified_key_from(
+        not_before: time::OffsetDateTime,
+    ) -> rcgen::CertifiedKey<rcgen::KeyPair> {
+        let signing_key = rcgen::KeyPair::generate().expect("generate test key");
+        let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("certificate parameters");
+        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::Other(vec![
+            1, 3, 6, 1, 5, 5, 7, 3, 45,
+        ])];
+        params.not_before = not_before;
+        let cert = params
+            .self_signed(&signing_key)
+            .expect("generate test cert");
+        rcgen::CertifiedKey { cert, signing_key }
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn signing_rotation_activates_future_chain_without_another_write() {
+        use crate::domain::ports::CertificateProvider;
+
+        let _metrics_guard = crate::utils::metrics::metrics_test_lock_async().await;
+        let dir = tempfile::tempdir().expect("signing mount");
+        let cert_path = dir.path().join("tls.crt");
+        let key_path = dir.path().join("tls.key");
+        let cert_path = cert_path.to_str().expect("certificate path");
+        let key_path = key_path.to_str().expect("key path");
+        let config = AppConfig::load_from_overrides(&[
+            ("APP_SERVER__CERT__STORE__CERTIFICATE_PATH", cert_path),
+            ("APP_SERVER__CERT__STORE__SIGNING_KEY_PATH", key_path),
+            ("APP_WATCHER__POLL_INTERVAL_SECS", "1"),
+        ])
+        .expect("file signer config");
+        let initial = status_signing_certified_key();
+        tokio::fs::write(cert_path, initial.cert.pem())
+            .await
+            .expect("mount initial chain");
+        tokio::fs::write(key_path, initial.signing_key.serialize_pem())
+            .await
+            .expect("mount initial key");
+        let provider = ReloadingCertificateProvider::from_files(
+            cert_path.into(),
+            key_path.into(),
+            &config.server.cert.eku,
+        )
+        .await
+        .expect("load initial signer");
+        let initial_material = provider.signing_material().await.expect("initial material");
+        spawn_cert_rotation(config, provider.clone());
+        let active = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let material = provider.signing_material().await.expect("active material");
+                if !Arc::ptr_eq(&initial_material, &material) {
+                    break material;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("watcher reconciles initial files");
+
+        let replacement = status_signing_certified_key_from(
+            time::OffsetDateTime::now_utc() + time::Duration::seconds(4),
+        );
+        let key = replacement.signing_key.serialize_pem();
+        let expected = crate::utils::crypto::SigningKey::from_pem(&key).expect("replacement key");
+        tokio::fs::write(cert_path, replacement.cert.pem())
+            .await
+            .expect("mount future chain");
+        tokio::fs::write(key_path, key)
+            .await
+            .expect("mount matching key");
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(Arc::ptr_eq(
+            &active,
+            &provider
+                .signing_material()
+                .await
+                .expect("retain previous signer")
+        ));
+        tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                let material = provider.signing_material().await.expect("signing material");
+                if material.signing_key.public_key_bytes() == expected.public_key_bytes() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("future replacement activates without another mount update");
+    }
+
     #[test]
     fn admin_auth_settings_require_a_distinct_audience_and_production_configuration() {
         let production = crate::config::TelemetryEnvironment::Production;
@@ -2208,8 +2320,7 @@ mod general_tests {
                 server
             };
             #[cfg(not(feature = "acme"))]
-            let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-                .expect("generate test cert and key");
+            let certified_key = status_signing_certified_key();
 
             Self {
                 overrides: Vec::from([
@@ -2628,8 +2739,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_with_redis_cache_starts_when_redis_is_unreachable() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2659,8 +2769,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_rejects_redis_cache_without_redis_feature() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2692,8 +2801,7 @@ mod general_tests {
     #[tokio::test]
     async fn build_state_uses_disabled_cache_when_ttl_is_zero() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-            .expect("generate test cert and key");
+        let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
             ("APP_DATABASE__URL", "memory:"),
@@ -2728,8 +2836,7 @@ mod general_tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
 
         let (cert_pem, key_pem) = {
-            let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
-                .expect("generate test cert and key");
+            let certified_key = status_signing_certified_key();
             (
                 certified_key.cert.pem(),
                 certified_key.signing_key.serialize_pem(),
@@ -2764,6 +2871,36 @@ mod general_tests {
         let result = build_state(&config).await;
         let _ = std::fs::remove_dir_all(&temp_dir);
         assert!(result.is_ok(), "build_state failed: {:?}", result.err());
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn build_state_rejects_inline_certificate_without_default_eku() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("generate test cert and key");
+        let config = AppConfig::load_from_overrides(&[
+            ("APP_DATABASE__BACKEND", "memory"),
+            ("APP_DATABASE__URL", "memory:"),
+            (
+                "APP_SERVER__CERT__STORE__CERTIFICATE",
+                &certified_key.cert.pem(),
+            ),
+            (
+                "APP_SERVER__CERT__STORE__SIGNING_KEY",
+                &certified_key.signing_key.serialize_pem(),
+            ),
+        ])
+        .expect("load config");
+
+        let Err(error) = build_state(&config).await else {
+            panic!("a certificate without id-kp-oauthStatusSigning must be rejected");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("lacks extended key usage 1.3.6.1.5.5.7.3.45")
+        );
     }
 
     #[cfg(not(feature = "acme"))]
