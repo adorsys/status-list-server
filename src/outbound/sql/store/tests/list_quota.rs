@@ -277,6 +277,169 @@ on_every_backend!(assert_retirement_releases_quota_without_losing_reads:
     test_mysql_retirement_releases_quota_without_losing_reads,
     test_postgres_retirement_releases_quota_without_losing_reads);
 
+async fn assert_delete_retired_requires_retention_and_keeps_tombstone(
+    db: Arc<DatabaseConnection>,
+    backend: &str,
+) {
+    use crate::outbound::sql::models::{
+        status_list_allocations, status_list_history, status_list_id_registry, status_lists,
+    };
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    seed_retirement_lists(&db).await;
+    let retired_at = 1_000_000;
+    let mut list: status_lists::ActiveModel = status_lists::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    list.retired_at = Set(Some(retired_at));
+    list.update(&*db).await.unwrap();
+    let allocation: status_list_allocations::ActiveModel = status_list_allocations::ActiveModel {
+        list_id: Set("first".into()),
+        idx: Set(7),
+    };
+    allocation.insert(&*db).await.unwrap();
+
+    let early = retired_at + list_quota::MIN_RETIRED_RETENTION_SECS - 1;
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["first".into()], early, 0).await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let configured_retention = 180 * 24 * 60 * 60;
+    assert!(matches!(
+        list_quota::delete_retired(
+            &db,
+            &["first".into()],
+            retired_at + configured_retention - 1,
+            configured_retention as u64,
+        )
+        .await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+
+    let eligible = retired_at + list_quota::MIN_RETIRED_RETENTION_SECS;
+    assert_eq!(
+        list_quota::delete_retired(&db, &["first".into(), "first".into()], eligible, 0)
+            .await
+            .unwrap(),
+        ["first"]
+    );
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        status_list_history::Entity::find()
+            .filter(status_list_history::Column::ListId.eq("first"))
+            .all(&*db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        status_list_allocations::Entity::find()
+            .filter(status_list_allocations::Column::ListId.eq("first"))
+            .all(&*db)
+            .await
+            .unwrap()
+            .is_empty(),
+        "allocations must be removed by the FK cascade on {backend}"
+    );
+    assert!(matches!(
+        publish(
+            &SeaOrmStore::<StatusListRecord>::new(db.clone()),
+            "first",
+            "other-issuer",
+            10,
+        )
+        .await,
+        Err(RepositoryError::DuplicateEntry)
+    ));
+    let tombstone = status_list_id_registry::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.issuer, "issuer");
+    assert_eq!(tombstone.retired_at, Some(retired_at));
+    assert!(tombstone.deleted_at.is_some());
+}
+
+on_every_backend!(assert_delete_retired_requires_retention_and_keeps_tombstone:
+    test_sqlite_delete_retired_requires_retention_and_keeps_tombstone,
+    test_mysql_delete_retired_requires_retention_and_keeps_tombstone,
+    test_postgres_delete_retired_requires_retention_and_keeps_tombstone);
+
+async fn assert_delete_retired_backfills_missing_registry(
+    db: Arc<DatabaseConnection>,
+    _backend: &str,
+) {
+    use crate::outbound::sql::models::{status_list_id_registry, status_lists};
+    use sea_orm::EntityTrait;
+
+    seed_retirement_lists(&db).await;
+    list_quota::set_retired(
+        &db,
+        &["third".into()],
+        true,
+        &retirement_tiers(2, 2),
+        &standard_registry(),
+    )
+    .await
+    .unwrap();
+    let row = status_lists::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    let retired_at = row.retired_at.unwrap();
+
+    assert!(
+        status_list_id_registry::Entity::find_by_id("third")
+            .one(&*db)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old-pod list must not have a registry row before deletion"
+    );
+    list_quota::delete_retired(
+        &db,
+        &["third".into()],
+        retired_at + list_quota::MIN_RETIRED_RETENTION_SECS,
+        0,
+    )
+    .await
+    .unwrap();
+
+    let tombstone = status_list_id_registry::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.issuer, "issuer");
+    assert_eq!(tombstone.retired_at, Some(retired_at));
+    assert!(tombstone.deleted_at.is_some());
+}
+
+on_every_backend!(assert_delete_retired_backfills_missing_registry:
+    test_sqlite_delete_retired_backfills_missing_registry,
+    test_mysql_delete_retired_backfills_missing_registry,
+    test_postgres_delete_retired_backfills_missing_registry);
+
 async fn assert_unretire_obeys_quota(db: Arc<DatabaseConnection>, backend: &str) {
     seed_retirement_lists(&db).await;
     let store = SeaOrmStore::<StatusListRecord>::new(db.clone());

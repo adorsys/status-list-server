@@ -15,7 +15,7 @@ use super::error::{RepositoryError, contention_err};
 use super::list_quota::list_quota_enforced;
 use super::models::{
     Credentials, StatusListHistoryRecord, StatusListRecord, credentials, issuers,
-    status_list_allocations, status_list_history, status_lists,
+    status_list_allocations, status_list_history, status_list_id_registry, status_lists,
 };
 use crate::{
     domain::models::status_list::choose_unallocated_indices, utils::metrics_db::time_query,
@@ -228,6 +228,15 @@ impl SeaOrmStore<StatusListRecord> {
     ) -> Result<(), RepositoryError> {
         time_query("insert_with_allocations", "status_list", async {
             let txn = self.begin_read_committed().await.map_err(map_insert_err)?;
+            if let Err(reserve_err) = reserve_list_id(&txn, &entity.list_id, &entity.issuer).await {
+                txn.rollback().await.map_err(|rollback_err| {
+                    RepositoryError::InsertError(format!(
+                        "status list ID reservation failed ({reserve_err}); \
+                         rolling the transaction back also failed: {rollback_err}"
+                    ))
+                })?;
+                return Err(reserve_err);
+            }
             if let Err(reserve_err) =
                 reserve_list_slot(&txn, &entity.issuer, &entity.list_id, max_lists_per_issuer).await
             {
@@ -316,6 +325,18 @@ impl SeaOrmStore<StatusListRecord> {
                 }
 
                 let txn = self.begin_read_committed().await.map_err(map_insert_err)?;
+
+                if let Err(reserve_err) =
+                    reserve_list_id(&txn, &entity.list_id, &entity.issuer).await
+                {
+                    txn.rollback().await.map_err(|rollback_err| {
+                        RepositoryError::InsertError(format!(
+                            "status list ID reservation failed ({reserve_err}); \
+                             rolling the transaction back also failed: {rollback_err}"
+                        ))
+                    })?;
+                    return Err(reserve_err);
+                }
 
                 if let Err(reserve_err) =
                     reserve_list_slot(&txn, &entity.issuer, &entity.list_id, max_lists_per_issuer)
@@ -910,6 +931,23 @@ impl SeaOrmStore<StatusListRecord> {
         })
         .await
     }
+}
+
+async fn reserve_list_id(
+    txn: &DatabaseTransaction,
+    list_id: &str,
+    issuer: &str,
+) -> Result<(), RepositoryError> {
+    status_list_id_registry::Entity::insert(status_list_id_registry::ActiveModel {
+        list_id: Set(list_id.to_owned()),
+        issuer: Set(issuer.to_owned()),
+        retired_at: Set(None),
+        deleted_at: Set(None),
+    })
+    .exec_without_returning(txn)
+    .await
+    .map(|_| ())
+    .map_err(map_insert_err)
 }
 
 impl SeaOrmStore<StatusListHistoryRecord> {

@@ -694,6 +694,54 @@ pub(in super::super) fn list_count_migration_index() -> usize {
         .expect("the list_count migration must be registered")
 }
 
+pub(in super::super) fn status_list_id_registry_migration_index() -> usize {
+    use sea_orm_migration::MigratorTrait;
+
+    crate::outbound::sql::Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == "m20261201_000001_status_list_id_registry")
+        .expect("the status-list ID registry migration must be registered")
+}
+
+pub(super) async fn assert_status_list_id_registry_migration_backfills(
+    db: &Arc<DatabaseConnection>,
+    backend: &str,
+) {
+    use sea_orm::ConnectionTrait;
+    use sea_orm_migration::MigratorTrait;
+
+    use crate::outbound::sql::Migrator;
+    use crate::outbound::sql::models::status_list_id_registry;
+
+    fixtures::seed_credential(db, "issuer-active").await;
+    fixtures::seed_credential(db, "issuer-retired").await;
+    fixtures::insert_list_as_old_pod(db, "list-active", "issuer-active").await;
+    fixtures::insert_list_as_old_pod(db, "list-retired", "issuer-retired").await;
+    db.execute_unprepared(
+        "UPDATE status_lists SET retired_at = 123 WHERE list_id = 'list-retired'",
+    )
+    .await
+    .unwrap();
+
+    Migrator::up(db.as_ref(), None)
+        .await
+        .unwrap_or_else(|err| panic!("registry backfill failed on {backend}: {err}"));
+
+    for (list_id, issuer, retired_at) in [
+        ("list-active", "issuer-active", None),
+        ("list-retired", "issuer-retired", Some(123)),
+    ] {
+        let row = status_list_id_registry::Entity::find_by_id(list_id)
+            .one(db.as_ref())
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{list_id} was not backfilled on {backend}"));
+        assert_eq!(row.issuer, issuer, "on {backend}");
+        assert_eq!(row.retired_at, retired_at, "on {backend}");
+        assert!(row.deleted_at.is_none(), "on {backend}");
+    }
+}
+
 /// Counts lists that predate the migration. `column_already_added` recreates a
 /// failed MySQL backfill: column present, migration unrecorded.
 pub(super) async fn assert_list_count_migration_backfills(

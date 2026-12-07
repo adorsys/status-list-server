@@ -22,7 +22,7 @@ const MISS_METRIC: &str = "status_list_cache_misses";
 #[cfg(feature = "redis")]
 const ERROR_METRIC: &str = "status_list_cache_errors";
 #[cfg(feature = "redis")]
-const CACHE_SCHEMA_VERSION: &str = "v1";
+const CACHE_SCHEMA_VERSION: &str = "v2";
 
 #[cfg(feature = "redis")]
 static REDIS_PUT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
@@ -406,7 +406,6 @@ impl RedisStatusListCache {
     }
 
     fn marker_key(&self, list_id: &str) -> String {
-        // New key name so old timestamp markers from earlier releases can't fence version fills.
         format!("{}meta:{{{}}}:version", self.key_prefix, list_id)
     }
 
@@ -901,6 +900,21 @@ mod redis_tests {
             None,
         )
         .expect("configure redis cache")
+    }
+
+    #[cfg(feature = "redis")]
+    #[test]
+    fn redis_keys_use_the_current_schema_namespace() {
+        let cache = redis_cache("redis://127.0.0.1:6379/0", 60);
+
+        assert_eq!(
+            cache.key("list-1"),
+            "status-list-server:test:rec:{list-1}:v2"
+        );
+        assert_eq!(
+            cache.marker_key("list-1"),
+            "status-list-server:test:meta:{list-1}:version"
+        );
     }
 
     #[tokio::test]

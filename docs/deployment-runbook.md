@@ -232,6 +232,18 @@ Redis is an optional runtime cache backend. Set `APP_CACHE__BACKEND=redis`, prov
 `APP_CACHE__HOST`, and configure `APP_CACHE__TLS=true` with a password in production.
 For Helm, source `APP_CACHE__PASSWORD` from `statuslist.secretEnv` and set
 `statuslist.networkPolicy.cacheEgress` when NetworkPolicy is enabled.
+Set `APP_CACHE__TTL` below 90 days (or to `0` to disable caching). This keeps every
+pre-retirement cache entry from outliving the minimum period before a retired list
+can be permanently deleted; direct GETs consult the deletion tombstone only for
+cached retired lists.
+
+This release changes Redis record keys from `rec:{id}:v1` to `rec:{id}:v2` so entries
+created by older releases cannot be served after deletion. Keep the shared
+`meta:{id}:version` marker unchanged: it fences delayed fills across old and new pods.
+During a rolling upgrade, however, an old pod invalidates only its `v1` record key, so a
+new pod can serve a cached `v2` record after a status update until that entry's
+`APP_CACHE__TTL` expires. Use a `Recreate` rollout with Redis to avoid this mixed-version
+window, or explicitly accept the TTL-bounded stale-read window during the upgrade.
 
 Use a dedicated Redis ACL user scoped to `APP_CACHE__KEY_PREFIX`; do not share a broad
 write-capable Redis user with other applications. For the default prefix, create one with:
@@ -1073,6 +1085,17 @@ here; a test fails until it does.
 | `m20261105_000001_static_key_revocations` | Schema-compatible: an older release ignores the table, but rollback does not preserve revocation enforcement if an old registry file is restored | Keep the table and revocations; use a registry compatible with the older release that excludes revoked keys from active `keys`, then verify rejection | Current releases retain static key revocations across restarts and registry file restores |
 | `m20261109_000001_registry_coordination` | Schema-compatible: an older release ignores the lock and claims tables, but does not enforce cross-pod hosted/static serialization | Keep both tables; do not rely on cross-pod coordination until all pods run the new release | Current releases reserve admitted static identities and serialize registry reloads with hosted key writes |
 | `m20261123_000001_status_list_retirement` | **No, if any list is retired:** older releases ignore the timestamp, advertise retired lists and allow writes to them | Roll forward; keep the column and active-list counts | Existing lists start with `retired_at` null. Retired rows and their history remain readable; `recount` counts only active rows |
+| `m20261201_000001_status_list_id_registry` | Schema-compatible, but older releases ignore the registry and can reuse a deleted list ID | Keep the registry and tombstones; after rolling forward, check for IDs reused while running an older release with the query below | Existing lists are backfilled; tombstones remain permanent and block future publication under a deleted ID |
+
+To find a deleted ID that an older release reused, run this against the SQL database after
+rolling forward:
+
+```sql
+SELECT r.list_id
+FROM status_list_id_registry r
+JOIN status_lists s ON s.list_id = r.list_id
+WHERE r.deleted_at IS NOT NULL;
+```
 
 ### Preparing existing management credentials
 

@@ -315,7 +315,7 @@ fn spawn_cert_rotation(config: AppConfig, provider: ReloadingCertificateProvider
 }
 
 pub const LIST_QUOTA_USAGE: &str =
-    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire> [list_id...]
+    "usage: status-list-server list-quota <status|recount|enable|disable|retire|unretire|delete> [list_id... | --ids-file <path> | -] [--confirm-no-live-tokens]
 
   status   show enforcement and each issuer's active and retired counts
   recount  recompute every issuer's active-list count (refused while enforced)
@@ -324,9 +324,12 @@ pub const LIST_QUOTA_USAGE: &str =
   disable  stop enforcing the quota
   retire   stop writes and aggregation for each list; free its quota slot
   unretire restore writes and aggregation for each list if quota allows
+  delete   permanently delete retired lists whose retention period has passed;
+           requires --confirm-no-live-tokens
 
-For retire or unretire, pass IDs directly, `-` for newline-delimited stdin,
-or `--ids-file <path>` for newline-delimited IDs from a file.";
+For retire, unretire, or delete, pass IDs directly, `-` for newline-delimited stdin,
+or `--ids-file <path>` for newline-delimited IDs from a file. Keep
+`--confirm-no-live-tokens` on the command line for delete; it is not an ID-file option.";
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -337,6 +340,7 @@ enum ListQuotaAction {
     Disable,
     Retire,
     Unretire,
+    Delete,
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
@@ -351,6 +355,7 @@ impl TryFrom<&str> for ListQuotaAction {
             "disable" => Ok(Self::Disable),
             "retire" => Ok(Self::Retire),
             "unretire" => Ok(Self::Unretire),
+            "delete" => Ok(Self::Delete),
             _ => Err(color_eyre::eyre::eyre!(LIST_QUOTA_USAGE)),
         }
     }
@@ -362,12 +367,16 @@ pub async fn run_list_quota_command(
     config: &AppConfig,
     action: &str,
     list_ids: &[String],
+    confirm_no_live_tokens: bool,
 ) -> EyeResult<String> {
     let parsed_action = ListQuotaAction::try_from(action)?;
-    if matches!(
+    let ids = list_ids;
+    let needs_ids = matches!(
         parsed_action,
-        ListQuotaAction::Retire | ListQuotaAction::Unretire
-    ) != !list_ids.is_empty()
+        ListQuotaAction::Retire | ListQuotaAction::Unretire | ListQuotaAction::Delete
+    );
+    if needs_ids != !ids.is_empty()
+        || (confirm_no_live_tokens != (parsed_action == ListQuotaAction::Delete))
     {
         return Err(color_eyre::eyre::eyre!("{LIST_QUOTA_USAGE}"));
     }
@@ -420,13 +429,30 @@ pub async fn run_list_quota_command(
                 HashMap::new()
             };
             let changes =
-                list_quota::set_retired(&db, list_ids, retired, &tiers, &registry_tiers).await?;
+                list_quota::set_retired(&db, ids, retired, &tiers, &registry_tiers).await?;
             let mut output = format!("{action}d {} status list(s)", changes.len());
             for change in changes {
                 output.push_str(&format!(
                     "\n  {}: {} ({} active)",
                     change.issuer, change.list_id, change.active_count
                 ));
+            }
+            Ok(output)
+        }
+        ListQuotaAction::Delete => {
+            let deleted = list_quota::delete_retired(
+                &db,
+                ids,
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                config.status_list.snapshot_retention_secs,
+            )
+            .await?;
+            let mut output = format!(
+                "permanently deleted {} retired status list(s) and their history",
+                deleted.len()
+            );
+            for list_id in deleted {
+                output.push_str(&format!("\n  {list_id}"));
             }
             Ok(output)
         }
@@ -438,6 +464,7 @@ pub async fn run_list_quota_command(
     _config: &AppConfig,
     _action: &str,
     _list_ids: &[String],
+    _confirm_no_live_tokens: bool,
 ) -> EyeResult<String> {
     Err(color_eyre::eyre::eyre!(
         "this build has no SQL backend; the memory backend enforces the list quota from startup"
@@ -1971,6 +1998,7 @@ mod general_tests {
         domain::models::credential::{AggregationId, Credential, CredentialError},
         test_utils::test_app_state,
     };
+
     use std::collections::HashSet;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2382,6 +2410,270 @@ mod general_tests {
     }
 
     #[cfg(feature = "sqlite")]
+    mod list_quota_cli_tests {
+        use super::*;
+        use crate::outbound::sql::{status_list_id_registry, status_lists};
+        use crate::test_utils::{publish_list, register_issuer};
+        use axum::{
+            extract::{Path, Query, State},
+            http::{HeaderMap, StatusCode},
+            response::IntoResponse,
+        };
+        use sea_orm::{ConnectionTrait, EntityTrait};
+
+        fn database_file() -> (std::path::PathBuf, String) {
+            let dir = std::env::temp_dir().join(format!("status-list-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let url = format!("sqlite://{}?mode=rwc", dir.join("status-list.db").display());
+            (dir, url)
+        }
+
+        async fn direct_get_status(state: &crate::server::AppState, list_id: &str) -> StatusCode {
+            let result = crate::server::handlers::get_status_list(
+                State(state.clone()),
+                Path(list_id.to_string()),
+                Ok(Query(crate::server::handlers::StatusListQuery {
+                    time: None,
+                })),
+                HeaderMap::new(),
+            )
+            .await;
+            match result {
+                Ok(response) => response.into_response().status(),
+                Err(error) => error.into_response().status(),
+            }
+        }
+
+        fn install_test_signer(state: &mut crate::server::AppState) {
+            let test_signer = Arc::new(crate::test_utils::TestCertProvider {
+                key_pem: include_str!("../test_data/ec-private.pem").to_string(),
+                cert_chain: Some(vec!["ZHVtbXlfY2VydA==".into()]),
+            });
+            state.service = Arc::new(crate::domain::service::Service::from_arcs(
+                Arc::clone(&state.service.status_list_repo),
+                Arc::clone(&state.service.credential_repo),
+                Arc::clone(&state.service.status_list_cache),
+                state.service.snapshot_repo.clone(),
+                test_signer,
+            ));
+        }
+
+        #[tokio::test]
+        async fn list_quota_delete_checks_confirmation_retention_and_configured_window() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let startable = Startable::new().await;
+            let (dir, database) = database_file();
+            let snapshot_retention_secs = 180 * 24 * 60 * 60;
+            let config = startable.config(&[
+                ("APP_DATABASE__BACKEND", "sqlite"),
+                ("APP_DATABASE__URL", &database),
+                (
+                    "APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS",
+                    &snapshot_retention_secs.to_string(),
+                ),
+                ("APP_CACHE__BACKEND", "memory"),
+                ("APP_CACHE__TTL", "300"),
+            ]);
+            let mut state = build_state(&config).await.expect("start with SQLite");
+            install_test_signer(&mut state);
+            register_issuer(&state.service, "issuer").await;
+            let list_id = uuid::Uuid::new_v4().to_string();
+            publish_list(&state.service, "issuer", &list_id).await;
+
+            let missing_confirmation =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), false)
+                    .await
+                    .unwrap_err();
+            assert!(missing_confirmation.to_string().contains("usage:"));
+            let confirmation_on_retire =
+                run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), true)
+                    .await
+                    .unwrap_err();
+            assert!(confirmation_on_retire.to_string().contains("usage:"));
+
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), false)
+                .await
+                .expect("retire list");
+            state
+                .service
+                .status_list_cache()
+                .invalidate(&list_id)
+                .await
+                .expect("clear pre-retirement cache entry");
+            assert_eq!(
+                direct_get_status(&state, &list_id).await,
+                StatusCode::OK,
+                "warm the cache with the retired record"
+            );
+
+            let recently_retired_at =
+                time::OffsetDateTime::now_utc().unix_timestamp() - 100 * 24 * 60 * 60;
+            let db = connect_database_pool(&config).await.unwrap();
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {recently_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .unwrap();
+            drop(db);
+
+            let too_early =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            assert!(
+                too_early.contains("deletion is allowed after"),
+                "{too_early}"
+            );
+            assert!(
+                too_early.contains('T'),
+                "timestamps should be RFC 3339: {too_early}"
+            );
+            assert!(
+                too_early.contains('Z'),
+                "timestamps should use UTC RFC 3339: {too_early}"
+            );
+
+            let db = connect_database_pool(&config).await.unwrap();
+            let eligible_retired_at = time::OffsetDateTime::now_utc().unix_timestamp()
+                - snapshot_retention_secs as i64
+                - 1;
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {eligible_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .unwrap();
+            let output =
+                run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                    .await
+                    .expect("delete after configured retention");
+            assert!(output.contains(&list_id));
+            assert!(
+                status_lists::Entity::find_by_id(&list_id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                status_list_id_registry::Entity::find_by_id(&list_id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .deleted_at
+                    .is_some()
+            );
+            assert_eq!(
+                direct_get_status(&state, &list_id).await,
+                StatusCode::NOT_FOUND,
+                "a warm per-process cache must not serve a list after deletion"
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[cfg(feature = "redis-tests")]
+        #[tokio::test]
+        async fn list_quota_delete_returns_not_found_through_shared_redis_cache() {
+            use testcontainers_modules::testcontainers::{
+                GenericImage,
+                core::{IntoContainerPort, WaitFor},
+                runners::AsyncRunner,
+            };
+
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let redis = GenericImage::new("redis", "8.10-alpine")
+                .with_exposed_port(6379.tcp())
+                .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
+                .start()
+                .await
+                .expect("start test Redis");
+            let redis_host = redis
+                .get_host()
+                .await
+                .expect("resolve test Redis host")
+                .to_string();
+            let redis_port = redis
+                .get_host_port_ipv4(6379)
+                .await
+                .expect("resolve test Redis port")
+                .to_string();
+
+            let startable = Startable::new().await;
+            let (dir, database) = database_file();
+            let retention = 180 * 24 * 60 * 60;
+            let prefix = format!("status-list-server:delete-test:{}:", uuid::Uuid::new_v4());
+            let config = startable.config(&[
+                ("APP_DATABASE__BACKEND", "sqlite"),
+                ("APP_DATABASE__URL", &database),
+                ("APP_CACHE__BACKEND", "redis"),
+                ("APP_CACHE__HOST", &redis_host),
+                ("APP_CACHE__PORT", &redis_port),
+                ("APP_CACHE__KEY_PREFIX", &prefix),
+                ("APP_CACHE__TTL", "300"),
+                (
+                    "APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS",
+                    &retention.to_string(),
+                ),
+            ]);
+            let mut state_a = build_state(&config)
+                .await
+                .expect("start first server state");
+            install_test_signer(&mut state_a);
+            register_issuer(&state_a.service, "issuer").await;
+            let list_id = uuid::Uuid::new_v4().to_string();
+            publish_list(&state_a.service, "issuer", &list_id).await;
+
+            let mut state_b = build_state(&config)
+                .await
+                .expect("start second server state");
+            install_test_signer(&mut state_b);
+
+            run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), false)
+                .await
+                .expect("retire list");
+            state_a
+                .service
+                .status_list_cache()
+                .invalidate(&list_id)
+                .await
+                .expect("clear pre-retirement shared Redis entry");
+            assert_eq!(
+                direct_get_status(&state_a, &list_id).await,
+                StatusCode::OK,
+                "warm Redis with the retired record"
+            );
+            assert_eq!(
+                direct_get_status(&state_b, &list_id).await,
+                StatusCode::OK,
+                "read the retired record through the shared Redis cache"
+            );
+            let eligible_retired_at =
+                time::OffsetDateTime::now_utc().unix_timestamp() - retention as i64 - 1;
+            let db = connect_database_pool(&config)
+                .await
+                .expect("connect to SQLite");
+            db.execute_unprepared(&format!(
+                "UPDATE status_lists SET retired_at = {eligible_retired_at} WHERE list_id = '{list_id}'"
+            ))
+            .await
+            .expect("make list eligible for deletion");
+            run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), true)
+                .await
+                .expect("delete retired list");
+
+            assert_eq!(
+                direct_get_status(&state_b, &list_id).await,
+                StatusCode::NOT_FOUND,
+                "a Redis hit from another server state must not serve a deleted list"
+            );
+            drop(db);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
     mod aggregation_withheld {
         use super::*;
         use crate::server::handlers::status_list::utils::token::issuer_aggregation_uri;
@@ -2436,7 +2728,7 @@ mod general_tests {
                 publish_list(&state.service, "issuer", list_id).await;
             }
 
-            let output = run_list_quota_command(&config, "retire", &list_ids)
+            let output = run_list_quota_command(&config, "retire", &list_ids, false)
                 .await
                 .expect("retire lists");
             for list_id in &list_ids {
@@ -2672,7 +2964,7 @@ mod general_tests {
             let fresh = build_state(&config).await.expect("first start");
             assert!(fresh.aggregation_uri.is_some());
 
-            run_list_quota_command(&config, "disable", &[])
+            run_list_quota_command(&config, "disable", &[], false)
                 .await
                 .expect("disable the quota");
             let mut transition = deployment.to_vec();
@@ -2705,7 +2997,7 @@ mod general_tests {
             let state = build_state(&config).await.expect("first start");
             assert!(state.aggregation_uri.is_some());
 
-            run_list_quota_command(&config, "disable", &[])
+            run_list_quota_command(&config, "disable", &[], false)
                 .await
                 .expect("disable the quota");
             register_issuer(&state.service, "issuer1").await;

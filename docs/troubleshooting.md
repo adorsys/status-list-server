@@ -859,16 +859,41 @@ example `kubectl exec deploy/<release> -- /app/status-list-server list-quota sta
 | `status-list-server list-quota disable` | Stops enforcing the quota                                                       |
 | `status-list-server list-quota retire <list_id>...` | Retires lists and releases quota slots in one transaction |
 | `status-list-server list-quota unretire <list_id>...` | Restores lists if the issuer stays within the cap |
+| `status-list-server list-quota delete <IDs from arguments, file, or stdin> --confirm-no-live-tokens` | Permanently deletes eligible retired lists and their snapshots |
 
-For a large retirement batch, pass `--ids-file <path>` or `-` to read one list ID per line
-from a file or standard input. Duplicate IDs in one batch are processed once. The command
-prints each changed list ID, its issuer, and that issuer's resulting active count.
+For retire, unretire, and delete, pass `--ids-file <path>` or `-` to read one list ID per line
+from a file or standard input. Duplicate IDs in one batch are processed once. Keep
+`--confirm-no-live-tokens` on the delete command line; it is not read from the ID file. Retirement
+commands print each changed list ID, its issuer, and that issuer's resulting active count; delete
+prints each deleted ID.
 
 The issuer must confirm that no live Referenced Token points to a list before the operator
 retires it. The server cannot verify token expiry. Retirement keeps the list URI and retained
 `?time=` snapshots readable; `snapshot_retention_secs` continues to prune old snapshots.
 `unretire` reverses an early retirement, but fails when it would exceed the configured quota.
 These operator commands apply to SQL backends; the memory backend has no durable retirement state.
+
+Physical deletion is explicit and irreversible. The server cannot know whether an issuer's
+Referenced Tokens still point to a list, so the operator must confirm with the issuer that none
+remain and pass `--confirm-no-live-tokens`. A list can be deleted no earlier than 90 days after its
+recorded `retired_at`, or `snapshot_retention_secs` after it when that is longer. The 90 days leave
+time to notice a mistaken retirement and unretire the list; the longer bound preserves the configured
+`?time=` history window. Neither bound is a claim about token lifetimes.
+
+Deletion removes the list, its allocations, and every historical snapshot. A durable ID registry
+keeps the list ID reserved permanently and records its issuer, retirement time, and deletion time.
+The ID cannot be published again by that or another issuer. After deletion, direct GET and
+historical `?time=` requests return `404`, and `issuer_lists` is unchanged because retired lists
+already release their quota slot. The command prints every deleted ID. There is no automatic
+deletion job.
+
+If a list is deleted in error, do not restore a production backup over the live database. That can
+lose later revocations and allocations; see [the backup recovery warning](deployment-runbook.md#restoring-a-backup-taken-before-the-upgrade)
+and [#633](https://github.com/adorsys/status-list-server/issues/633). Restore a backup taken after
+the list was retired to an isolated database: a retired list takes no writes, so that backup holds
+its final statuses and allocations. Copy back the list's `status_lists` row with its `retired_at`,
+then its `status_list_allocations` and `status_list_history` rows, and set `deleted_at` back to null
+on its `status_list_id_registry` row. The list returns as retired and does not change issuer quota.
 
 ### Upgrading to the list quota
 

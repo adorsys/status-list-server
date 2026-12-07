@@ -4,6 +4,7 @@
 use std::{collections::HashMap, fmt::Write};
 
 use sea_orm::{
+    ActiveValue::Set,
     ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, DeriveIden,
     EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, QuerySelect, Statement,
     sea_query::{Expr, ExprTrait, LockType, Query},
@@ -11,12 +12,14 @@ use sea_orm::{
 
 use super::hosted::PORTAL_SOURCE;
 use super::migrations::RECOUNT_LIST_COUNT_SQL;
-use super::models::{issuers, status_lists};
+use super::models::{issuers, status_list_history, status_list_id_registry, status_lists};
 use super::store::begin_read_committed;
+use crate::domain::models::status_list::MIN_RETIRED_LIST_RETENTION_SECS;
 use crate::domain::models::tier::{IssuerTier, Tiers};
 use crate::utils::metrics::record_list_quota_enforced;
 
 pub(crate) const ROW_ID: i32 = 1;
+pub const MIN_RETIRED_RETENTION_SECS: i64 = MIN_RETIRED_LIST_RETENTION_SECS as i64;
 
 /// Issuers named per reason in a refusal.
 const NAMED_ISSUERS: usize = 20;
@@ -53,6 +56,16 @@ pub enum ListQuotaError {
     AlreadyRetired(String),
     #[error("status list {0} is not retired")]
     NotRetired(String),
+    #[error(
+        "status list {list_id} was retired at {retired_at}; deletion is allowed after {eligible_at}",
+        retired_at = format_unix_timestamp(*.retired_at),
+        eligible_at = format_unix_timestamp(*.eligible_at),
+    )]
+    RetentionNotElapsed {
+        list_id: String,
+        retired_at: i64,
+        eligible_at: i64,
+    },
     #[error("issuer {issuer} has {count} active lists; unretiring would exceed {max}")]
     UnretireOverQuota {
         issuer: String,
@@ -63,6 +76,79 @@ pub enum ListQuotaError {
     MissingIssuer(String),
     #[error("status list {0} changed owner during retirement")]
     OwnerChanged(String),
+}
+
+/// Permanently deletes explicitly selected retired lists after the minimum retention period.
+/// The caller must ensure no live referenced token points to each list.
+pub async fn delete_retired(
+    db: &DatabaseConnection,
+    list_ids: &[String],
+    now: i64,
+    snapshot_retention_secs: u64,
+) -> Result<Vec<String>, ListQuotaError> {
+    let txn = begin_read_committed(db).await?;
+    let locked = lock_status_lists(&txn, list_ids).await?;
+    let mut deleted = Vec::with_capacity(locked.len());
+    for (_, row) in locked {
+        let list_id = row.list_id;
+        let issuer = row.issuer;
+        let retired_at = row
+            .retired_at
+            .ok_or_else(|| ListQuotaError::NotRetired(list_id.clone()))?;
+        let retention_secs = std::cmp::max(
+            MIN_RETIRED_RETENTION_SECS,
+            i64::try_from(snapshot_retention_secs).unwrap_or(i64::MAX),
+        );
+        let eligible_at = retired_at.saturating_add(retention_secs);
+        if now < eligible_at {
+            return Err(ListQuotaError::RetentionNotElapsed {
+                list_id,
+                retired_at,
+                eligible_at,
+            });
+        }
+        let tombstone = status_list_id_registry::Entity::update_many()
+            .col_expr(
+                status_list_id_registry::Column::RetiredAt,
+                Expr::value(Some(retired_at)),
+            )
+            .col_expr(status_list_id_registry::Column::DeletedAt, Expr::value(now))
+            .filter(status_list_id_registry::Column::ListId.eq(&list_id))
+            .filter(status_list_id_registry::Column::Issuer.eq(&issuer))
+            .filter(status_list_id_registry::Column::DeletedAt.is_null())
+            .exec(&txn)
+            .await?;
+        if tombstone.rows_affected == 0 {
+            if status_list_id_registry::Entity::find_by_id(&list_id)
+                .one(&txn)
+                .await?
+                .is_some()
+            {
+                return Err(ListQuotaError::ListNotFound(list_id));
+            }
+            status_list_id_registry::Entity::insert(status_list_id_registry::ActiveModel {
+                list_id: Set(list_id.clone()),
+                issuer: Set(issuer),
+                retired_at: Set(Some(retired_at)),
+                deleted_at: Set(Some(now)),
+            })
+            .exec_without_returning(&txn)
+            .await?;
+        }
+        status_list_history::Entity::delete_many()
+            .filter(status_list_history::Column::ListId.eq(&list_id))
+            .exec(&txn)
+            .await?;
+        let result = status_lists::Entity::delete_by_id(&list_id)
+            .exec(&txn)
+            .await?;
+        if result.rows_affected != 1 {
+            return Err(ListQuotaError::ListNotFound(list_id));
+        }
+        deleted.push(list_id);
+    }
+    txn.commit().await?;
+    Ok(deleted)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromQueryResult)]
@@ -250,22 +336,10 @@ pub async fn set_retired(
     registry_tiers: &HashMap<String, IssuerTier>,
 ) -> Result<Vec<RetirementChange>, ListQuotaError> {
     let txn = begin_read_committed(db).await?;
-    // The switch lock serializes this operation with recount and enable when either is running.
-    read_switch(&txn, Some(LockType::Share)).await?;
-    let mut ordered = Vec::with_capacity(list_ids.len());
-    for list_id in list_ids {
-        let row = status_lists::Entity::find_by_id(list_id)
-            .one(&txn)
-            .await?
-            .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
-        ordered.push((row.issuer, list_id.clone()));
-    }
-    ordered.sort();
-    ordered.dedup();
-
-    let mut changes = Vec::with_capacity(ordered.len());
-    for (issuer, list_id) in ordered {
-        match set_retired_one(&txn, &issuer, &list_id, retired, tiers, registry_tiers).await {
+    let locked = lock_status_lists(&txn, list_ids).await?;
+    let mut changes = Vec::with_capacity(locked.len());
+    for (owner, row) in locked {
+        match set_retired_one(&txn, &owner, &row, retired, tiers, registry_tiers).await {
             Ok(change) => changes.push(change),
             Err(error) => {
                 txn.rollback().await?;
@@ -277,26 +351,74 @@ pub async fn set_retired(
     Ok(changes)
 }
 
+/// Lock selected lists in issuer order so retirement and deletion share one lock order.
+async fn lock_status_lists(
+    txn: &DatabaseTransaction,
+    list_ids: &[String],
+) -> Result<Vec<(issuers::Model, LockedStatusList)>, ListQuotaError> {
+    // The switch lock serializes this operation with recount and enable when either is running.
+    read_switch(txn, Some(LockType::Share)).await?;
+    let mut requested = Vec::with_capacity(list_ids.len());
+    for list_id in list_ids {
+        let row = status_list_lock_fields(txn, list_id)
+            .await?
+            .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
+        requested.push((row.issuer, list_id.clone()));
+    }
+    requested.sort();
+    requested.dedup();
+
+    let mut locked = Vec::with_capacity(requested.len());
+    for (issuer, list_id) in requested {
+        let owner = issuers::Entity::find_by_id(&issuer)
+            .lock_exclusive()
+            .one(txn)
+            .await?
+            .ok_or_else(|| ListQuotaError::MissingIssuer(issuer.clone()))?;
+        let row = status_list_lock_fields(txn, &list_id)
+            .await?
+            .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
+        if row.issuer != issuer {
+            return Err(ListQuotaError::OwnerChanged(list_id));
+        }
+        locked.push((owner, row));
+    }
+    Ok(locked)
+}
+
+#[derive(Debug, FromQueryResult)]
+struct LockedStatusList {
+    list_id: String,
+    issuer: String,
+    retired_at: Option<i64>,
+}
+
+async fn status_list_lock_fields(
+    txn: &DatabaseTransaction,
+    list_id: &str,
+) -> Result<Option<LockedStatusList>, DbErr> {
+    status_lists::Entity::find_by_id(list_id.to_owned())
+        .select_only()
+        .columns([
+            status_lists::Column::ListId,
+            status_lists::Column::Issuer,
+            status_lists::Column::RetiredAt,
+        ])
+        .into_model::<LockedStatusList>()
+        .one(txn)
+        .await
+}
+
 async fn set_retired_one(
     txn: &DatabaseTransaction,
-    issuer: &str,
-    list_id: &str,
+    owner: &issuers::Model,
+    row: &LockedStatusList,
     retired: bool,
     tiers: &Tiers,
     registry_tiers: &HashMap<String, IssuerTier>,
 ) -> Result<RetirementChange, ListQuotaError> {
-    let owner = issuers::Entity::find_by_id(issuer)
-        .lock_exclusive()
-        .one(txn)
-        .await?
-        .ok_or_else(|| ListQuotaError::MissingIssuer(issuer.to_owned()))?;
-    let row = status_lists::Entity::find_by_id(list_id)
-        .one(txn)
-        .await?
-        .ok_or_else(|| ListQuotaError::ListNotFound(list_id.to_owned()))?;
-    if row.issuer != issuer {
-        return Err(ListQuotaError::OwnerChanged(list_id.to_owned()));
-    }
+    let issuer = &row.issuer;
+    let list_id = &row.list_id;
     if row.retired_at.is_some() == retired {
         return Err(if retired {
             ListQuotaError::AlreadyRetired(list_id.to_owned())
@@ -329,11 +451,9 @@ async fn set_retired_one(
         });
     }
     let active_count = count + if retired { -1 } else { 1 };
+    let retired_at = retired.then(|| time::OffsetDateTime::now_utc().unix_timestamp());
     let updated = status_lists::Entity::update_many()
-        .col_expr(
-            status_lists::Column::RetiredAt,
-            Expr::value(retired.then(|| time::OffsetDateTime::now_utc().unix_timestamp())),
-        )
+        .col_expr(status_lists::Column::RetiredAt, Expr::value(retired_at))
         .filter(status_lists::Column::ListId.eq(list_id))
         .exec(txn)
         .await?;
@@ -350,6 +470,17 @@ async fn set_retired_one(
         issuer: issuer.to_owned(),
         active_count,
     })
+}
+
+fn format_unix_timestamp(timestamp: i64) -> String {
+    use time::format_description::well_known::Rfc3339;
+
+    match time::OffsetDateTime::from_unix_timestamp(timestamp) {
+        Ok(datetime) => datetime
+            .format(&Rfc3339)
+            .unwrap_or_else(|_| timestamp.to_string()),
+        Err(_) => timestamp.to_string(),
+    }
 }
 
 pub async fn disable(db: &DatabaseConnection) -> Result<(), ListQuotaError> {
