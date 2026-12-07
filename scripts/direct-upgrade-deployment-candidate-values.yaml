@@ -1,0 +1,4 @@
+# Operator additions required by the confirmed deployment's private profile.
+statuslist:
+  env:
+    APP_SERVER__PROFILE: private

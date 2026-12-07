@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Exercise the released chart and image against the candidate on one database.
+# Exercise the released chart and image against the candidate on one database,
+# preserving the deployment profile for both the baseline install and upgrade.
 set -euo pipefail
 
-if [[ $# -ne 5 ]]; then
-  echo "usage: $0 <previous-chart> <candidate-chart> <previous-digest> <candidate-digest> <image-base>" >&2
+if [[ $# -ne 6 ]]; then
+  echo "usage: $0 <previous-chart> <candidate-chart> <candidate-values> <previous-digest> <candidate-digest> <image-base>" >&2
   exit 2
 fi
 
 previous_chart=$1
 candidate_chart=$2
-previous_digest=$3
-candidate_digest=$4
+candidate_values=$3
+previous_digest=$4
+candidate_digest=$5
 namespace=direct-upgrade
 release=statuslist
-image=$5
+image=$6
 values=scripts/direct-upgrade-values.yaml
-candidate_values=scripts/direct-upgrade-candidate-values.yaml
 fixture_dir=$(mktemp -d)
 port_forward_pid=
 postgres_forward_pid=
@@ -94,9 +95,14 @@ list_fields() {
 
 deployment="${release}-status-list-server-deployment"
 kubectl create namespace "$namespace"
+kubectl create configmap direct-upgrade-issuers -n "$namespace" \
+  --from-literal='issuers.yaml=version: 1
+issuers: []
+admins: []'
 
 helm install "$release" "$previous_chart" -n "$namespace" \
   -f "$values" \
+  -f "$candidate_values" \
   "${cert_args[@]}" \
   --set-string "statuslist.image.repository=$image" \
   --set-string "statuslist.image.digest=$previous_digest" \
@@ -209,7 +215,8 @@ if [[ "$issuers_present" == t ]]; then
 fi
 aggregation_first=$(ISSUER=upgrade-fixture yq -er '.issuers[] | select(.id == strenv(ISSUER)) | .aggregation_id' "$fixture_dir/issuers.yaml")
 kubectl create configmap direct-upgrade-issuers -n "$namespace" \
-  --from-file="issuers.yaml=$fixture_dir/issuers.yaml"
+  --from-file="issuers.yaml=$fixture_dir/issuers.yaml" \
+  --dry-run=client -o yaml | kubectl apply -f -
 if [[ "$quota_present" == t ]]; then
   psql_in_cluster "UPDATE issuers SET list_count = 1 WHERE issuer = 'upgrade-fixture'"
   psql_in_cluster "UPDATE issuers SET list_count = 1000 WHERE issuer LIKE 'upgrade-load-%'"

@@ -157,13 +157,16 @@ The normal promotion path is:
 4. Review and merge the release PR into `develop`.
 5. Merge `develop` into `stage`. The RC automation creates
    `v<version>-rc.<N>` from the `stage` commit and deploys it for validation.
-   After the build and provenance checks, the release workflow installs the
-   latest stable chart and `fscert` image in a disposable kind cluster, seeds a
-   PostgreSQL database, and upgrades that installation to the candidate chart
-   and image. Migration or readiness failure blocks image tag promotion and
-   the production deployment. The `stage` to `main` promotion gate also requires
-   a successful RC run, so a failed direct upgrade blocks that merge. A manual dispatch on the candidate branch runs
-   this upgrade before cutting an RC without promoting or deploying the image.
+   After the build and provenance checks, the release workflow upgrades from
+   both the latest final release and the confirmed deployment baseline in
+   disposable kind clusters, each with that deployment's profile. Both runs
+   seed PostgreSQL before upgrading to the candidate chart and image.
+   Migration or readiness failure blocks image tag promotion and production
+   deployment. A missing `DEPLOYMENT_BASELINE_TAG` repository variable also blocks
+   promotion. The `stage` to `main` promotion gate requires a successful RC
+   run, so a failed direct upgrade blocks that merge. A manual dispatch on the
+   candidate branch runs the upgrades before cutting an RC without promoting
+   or deploying the image.
    Release-plz ignores RC tags because its `git_only` final-tag match is
    `^v(\d+\.\d+\.\d+)$`. If the stage version is already released or older
    than the latest final tag, the stage workflow fails before it creates an RC
@@ -183,7 +186,13 @@ The normal promotion path is:
    failure that recurs blocks the release until its cause is fixed. If the
    candidate's run failed there for a one-off reason, re-run that job; once
    the run concludes `success`, the candidate can be promoted without cutting
-   a new one.
+   a new one. The **Final Release Baseline Preflight** then checks the new
+   release as the next RC's baseline; see the [release validation
+   checklist](docs/release-validation.md).
+
+The deployment-baseline procedure and evidence owner are defined in the [release
+validation checklist](docs/release-validation.md). The EKS staging overlay and
+the latest GitHub release do not establish what the deployment has installed.
 
 RC and final releases therefore use the same semantic version and changelog.
 The final `v<version>` tag is created only from `main`.
