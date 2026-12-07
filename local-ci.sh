@@ -495,6 +495,8 @@ supply_chain_checks() {
     run cargo deny --all-features check
     log "Cargo audit"
     run cargo audit
+    log "Chrono dependents"
+    run bash scripts/check-chrono-dependents.sh
 }
 
 style_config_checks() {
