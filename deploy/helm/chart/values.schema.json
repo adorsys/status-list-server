@@ -630,7 +630,7 @@
             "telemetryEgress": {
               "type": "array",
               "title": "OpenTelemetry Collector egress destinations",
-              "description": "Peers reached on the OTLP ports 4317 and 4318, for a Collector this release does not deploy, such as a cluster's shared one. The bundled Collector needs no entry."
+              "description": "Peers reached on the OTLP ports 4317 and 4318: the Collector that OTEL_EXPORTER_OTLP_ENDPOINT names."
             }
           }
         },
@@ -1079,11 +1079,6 @@
           "tlsConfig": { "type": "object", "title": "SMTP TLS config" }
         }
       }
-    },
-    "opentelemetry-collector": {
-      "type": "object",
-      "title": "OpenTelemetry Collector",
-      "description": "OpenTelemetry Collector subchart configuration."
     }
   }
 }

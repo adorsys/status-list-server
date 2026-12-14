@@ -3,7 +3,7 @@ use opentelemetry::{
     KeyValue, global,
     metrics::{Counter, Gauge, MeterProvider as _},
 };
-use opentelemetry_otlp::{MetricExporter, WithExportConfig};
+use opentelemetry_otlp::MetricExporter;
 use opentelemetry_prometheus::exporter;
 use opentelemetry_sdk::{
     Resource,
@@ -317,8 +317,9 @@ fn otlp_metrics_requested(exporters: Option<&str>) -> bool {
     }
 }
 
-/// Run before any instrument is created; production also pushes over OTLP
-/// unless `OTEL_METRICS_EXPORTER` leaves `otlp` out.
+/// Run before any instrument is created; production also pushes over OTLP when
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` names a Collector, unless `OTEL_METRICS_EXPORTER`
+/// leaves `otlp` out.
 pub(crate) fn setup_metrics(
     registry: &Registry,
     config: &TelemetryConfig,
@@ -333,13 +334,12 @@ pub(crate) fn setup_metrics(
         .with_resource(resource)
         .with_reader(prometheus_exporter);
 
-    if config.enabled
-        && config.environment.is_production()
+    if config.environment.is_production()
+        && crate::utils::telemetry::otlp_endpoint().is_some()
         && otlp_metrics_requested(std::env::var("OTEL_METRICS_EXPORTER").ok().as_deref())
     {
         let otlp_exporter = MetricExporter::builder()
             .with_tonic()
-            .with_endpoint(&config.otlp_endpoint)
             .build()
             .wrap_err("Failed to build OTLP metric exporter")?;
         builder = builder.with_reader(PeriodicReader::builder(otlp_exporter).build());
@@ -515,9 +515,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
 
         let _meter_provider = setup_metrics(
@@ -607,9 +605,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
 
         let _meter_provider = setup_metrics(
@@ -644,9 +640,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _provider = setup_metrics(
             &registry,
@@ -710,9 +704,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _meter_provider = setup_metrics(
             &registry,
@@ -748,9 +740,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         // One provider for both scrapes: series a previous collection
         // exported must disappear, not merely be absent from a fresh provider.

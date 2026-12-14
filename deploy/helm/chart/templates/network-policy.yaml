@@ -1,7 +1,6 @@
 {{/* With an empty ingress list any pod in the cluster can reach the service.
 egressInternal shares the database port; 443 and 53 are open to 0.0.0.0/0. */}}
 {{- if .Values.statuslist.networkPolicy.enabled }}
-{{- $otel := index .Values "opentelemetry-collector" | default dict -}}
 {{- $backend := include "status-list-server-chart.dbBackend" . -}}
 {{- $databaseEgress := .Values.statuslist.networkPolicy.databaseEgress | default list -}}
 {{- $cacheEgress := .Values.statuslist.networkPolicy.cacheEgress | default list -}}
@@ -127,17 +126,6 @@ spec:
           protocol: TCP
         - port: 53
           protocol: UDP
-    {{- if $otel.enabled }}
-    - ports:
-        - port: 4317
-          protocol: TCP
-        - port: 4318
-          protocol: TCP
-      to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: opentelemetry-collector
-    {{- end }}
     {{- with .Values.statuslist.networkPolicy.telemetryEgress }}
     - ports:
         - port: 4317

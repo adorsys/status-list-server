@@ -552,9 +552,7 @@ mod tests {
             &registry,
             &TelemetryConfig {
                 environment: TelemetryEnvironment::Development,
-                otlp_endpoint: "http://localhost:4317".to_string(),
                 sampler_ratio: 1.0,
-                enabled: false,
             },
             opentelemetry_sdk::Resource::builder()
                 .with_service_name("status-list-server-test")

@@ -2276,9 +2276,7 @@ mod tests {
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _meter_provider = setup_metrics(
             &registry,
@@ -2362,9 +2360,7 @@ mod tests {
         let registry = Registry::new();
         let telemetry = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _meter_provider = setup_metrics(
             &registry,
@@ -2426,9 +2422,7 @@ mod tests {
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _meter_provider = setup_metrics(
             &registry,

@@ -14,7 +14,6 @@ The project ships a Helm chart (`deploy/helm/chart`) that is the recommended, su
 
 - the **Status List Server** application Deployment, Service, and (optionally) Ingress;
 - a **PostgreSQL** subchart for the database;
-- an **OpenTelemetry Collector** subchart for traces/metrics/logs (optional).
 
 Everything below assumes you deploy with Helm. The chart is the source of truth for how the application is configured and run; see [`deploy/helm/README.md`](../deploy/helm/README.md) for the full value reference and the [Next steps](#next-steps) section for supporting topics (secrets, DNS providers, database backends, observability).
 
@@ -36,7 +35,7 @@ Set `statuslist.image.tag` explicitly for ad hoc tags, or set `statuslist.image.
 
 ## Option 1: Local / Development Deployment
 
-The quickest path to a running instance, using `values-local.yaml`. It disables the Ingress, the External Secrets Operator and SecretStore CRs, and the OpenTelemetry Collector, and uses non-persistent PostgreSQL with lighter resources so it runs on a laptop.
+The quickest path to a running instance, using `values-local.yaml`. It disables the Ingress, the External Secrets Operator and SecretStore CRs, and uses non-persistent PostgreSQL with lighter resources so it runs on a laptop.
 
 ### Steps
 
@@ -347,7 +346,7 @@ explains how the edge and server limits fit together.
   addresses in the same node subnets as Envoy. If Envoy forwards their XFF,
   the server can skip the appended pod address and accept a forged address.
   The ClientTrafficPolicy removes incoming XFF before Envoy appends the peer.
-- **Turning the NetworkPolicy on closes more than the edge.** It also closes the admin port and restricts egress: set `adminIngress` or `prometheusIngress` for Prometheus and the portal, `databaseEgress` for an external database, `cacheEgress` for Redis and `telemetryEgress` for a Collector outside the release.
+- **Turning the NetworkPolicy on closes more than the edge.** It also closes the admin port and restricts egress: set `adminIngress` or `prometheusIngress` for Prometheus and the portal, `databaseEgress` for an external database, `cacheEgress` for Redis and `telemetryEgress` for the Collector that `OTEL_EXPORTER_OTLP_ENDPOINT` names.
 - The overlay selects the Envoy pods of the reference `statuslist` Gateway in
   `envoy-gateway-system`, where Envoy Gateway runs proxies by default. Adjust
   its selectors for another Gateway or namespace.

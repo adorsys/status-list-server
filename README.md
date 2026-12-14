@@ -60,14 +60,14 @@ docker compose up --build                       # Server only
 docker compose --profile postgres up -d         # Server + PostgreSQL
 docker compose --profile mysql up -d            # Server + MySQL
 docker compose --profile redis up -d            # Server + Redis
-APP_TELEMETRY__ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose --profile observability up -d  # Server + telemetry stack
 ```
 
 Set `GRAFANA_ADMIN_PASSWORD` before starting the observability profile. To use PostgreSQL, ACME, AWS, and telemetry in the server, select those profiles and their matching application settings. The compiled database feature selects the default database backend:
 
 ```bash
-FEATURES=postgres,aws APP_TELEMETRY__ENABLED=true \
+FEATURES=postgres,aws OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose -f docker-compose.yml -f compose/postgres.yml \
     --profile postgres --profile acme --profile aws \
     --profile observability up -d --build

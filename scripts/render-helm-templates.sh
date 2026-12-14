@@ -221,11 +221,7 @@ fi
 if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not render ACME certificate env"; exit 1
 fi
-if find "${RENDER_TEMP}/rendered/datev-staging" -path '*opentelemetry-collector*' | grep -q .; then
-  echo "ERROR: Datev staging must not render the bundled Collector"; exit 1
-fi
-if ! grep -A1 'name: APP_TELEMETRY__ENABLED$' "$DATEV_DEPLOYMENT" | grep -q 'value: "true"' \
-  || ! grep -A1 'name: APP_TELEMETRY__OTLP_ENDPOINT$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "http://otel-collector.monitoring.svc.cluster.local:4317"'; then
+if ! grep -A1 'name: OTEL_EXPORTER_OTLP_ENDPOINT$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "http://otel-collector.monitoring.svc.cluster.local:4317"'; then
   echo "ERROR: Datev staging must send traces and logs to the shared Collector"; exit 1
 fi
 if ! grep -A1 'name: OTEL_METRICS_EXPORTER$' "$DATEV_DEPLOYMENT" | grep -q 'value: "prometheus"'; then

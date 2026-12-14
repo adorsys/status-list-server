@@ -875,9 +875,7 @@ fn setup_test_metrics_registry() -> (
     let registry = prometheus::Registry::new();
     let config = TelemetryConfig {
         environment: TelemetryEnvironment::Development,
-        otlp_endpoint: "http://localhost:4317".to_string(),
         sampler_ratio: 1.0,
-        enabled: false,
     };
     let meter_provider = setup_metrics(
         &registry,

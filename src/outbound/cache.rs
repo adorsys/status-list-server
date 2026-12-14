@@ -737,9 +737,7 @@ mod tests {
         let registry = Registry::new();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
         let _meter_provider = setup_metrics(
             &registry,

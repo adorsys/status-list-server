@@ -96,8 +96,7 @@ fn helm_template_with_registry(
             "statuslist.env.APP_ADMIN_AUTH__AUDIENCES=https://statuslist.test.example/admin",
             "--set",
             "statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16",
-        ])
-        .args(["--set", "opentelemetry-collector.enabled=false"]);
+        ]);
     if registry_volume {
         command.args([
             "--set",
@@ -375,7 +374,6 @@ fn release_production_overlays_supply_the_management_audience() {
             "--set",
             "statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers",
         ])
-        .args(["--set", "opentelemetry-collector.enabled=false"])
         .output()
         .unwrap();
     assert!(
