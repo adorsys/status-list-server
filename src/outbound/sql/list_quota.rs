@@ -363,7 +363,7 @@ async fn lock_status_lists(
         let row = status_list_lock_fields(txn, list_id)
             .await?
             .ok_or_else(|| ListQuotaError::ListNotFound(list_id.clone()))?;
-        requested.push((row.issuer, list_id.clone()));
+        requested.push((row.issuer, row.list_id));
     }
     requested.sort();
     requested.dedup();

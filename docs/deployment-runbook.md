@@ -240,10 +240,8 @@ cached retired lists.
 This release changes Redis record keys from `rec:{id}:v1` to `rec:{id}:v2` so entries
 created by older releases cannot be served after deletion. Keep the shared
 `meta:{id}:version` marker unchanged: it fences delayed fills across old and new pods.
-During a rolling upgrade, however, an old pod invalidates only its `v1` record key, so a
-new pod can serve a cached `v2` record after a status update until that entry's
-`APP_CACHE__TTL` expires. Use a `Recreate` rollout with Redis to avoid this mixed-version
-window, or explicitly accept the TTL-bounded stale-read window during the upgrade.
+During a rolling upgrade, invalidation deletes both record key versions and advances the
+shared marker, so either pod version observes updates made by the other.
 
 Use a dedicated Redis ACL user scoped to `APP_CACHE__KEY_PREFIX`; do not share a broad
 write-capable Redis user with other applications. For the default prefix, create one with:

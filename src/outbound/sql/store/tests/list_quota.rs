@@ -614,6 +614,28 @@ on_every_backend!(assert_retirement_is_atomic_and_uses_registry_tier:
     test_mysql_retirement_is_atomic_and_uses_registry_tier,
     test_postgres_retirement_is_atomic_and_uses_registry_tier);
 
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_retirement_deduplicates_case_insensitive_ids() {
+    let test_db = mysql_helpers::MysqlTestDb::start().await;
+    let db = test_db.connection().await;
+    seed_retirement_lists(&db).await;
+
+    let changes = list_quota::set_retired(
+        &db,
+        &["first".into(), "FIRST".into()],
+        true,
+        &retirement_tiers(2, 2),
+        &standard_registry(),
+    )
+    .await
+    .expect("case variants resolve to one stored row");
+
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].list_id, "first");
+    assert_eq!(changes[0].active_count, 2);
+}
+
 async fn assert_retirement_races_with_update(db: Arc<DatabaseConnection>, backend: &str) {
     fixtures::seed_credential(&db, "issuer").await;
     let store = SeaOrmStore::<StatusListRecord>::new(db.clone());

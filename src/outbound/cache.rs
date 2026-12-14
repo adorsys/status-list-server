@@ -23,6 +23,8 @@ const MISS_METRIC: &str = "status_list_cache_misses";
 const ERROR_METRIC: &str = "status_list_cache_errors";
 #[cfg(feature = "redis")]
 const CACHE_SCHEMA_VERSION: &str = "v2";
+#[cfg(feature = "redis")]
+const PREVIOUS_CACHE_SCHEMA_VERSION: &str = "v1";
 
 #[cfg(feature = "redis")]
 static REDIS_PUT_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
@@ -52,12 +54,12 @@ static REDIS_INVALIDATE_SCRIPT: std::sync::LazyLock<redis::Script> =
     std::sync::LazyLock::new(|| {
         redis::Script::new(
             r#"
-        redis.call('DEL', KEYS[1])
+        redis.call('DEL', KEYS[1], KEYS[2])
 
-        local existing_marker = tonumber(redis.call('GET', KEYS[2]))
+        local existing_marker = tonumber(redis.call('GET', KEYS[3]))
         local committed_updated_at = tonumber(ARGV[1])
         if not existing_marker or committed_updated_at > existing_marker then
-            redis.call('SET', KEYS[2], ARGV[1])
+            redis.call('SET', KEYS[3], ARGV[1])
         end
         return 1
         "#,
@@ -409,6 +411,13 @@ impl RedisStatusListCache {
         format!("{}meta:{{{}}}:version", self.key_prefix, list_id)
     }
 
+    fn previous_key(&self, list_id: &str) -> String {
+        format!(
+            "{}rec:{{{}}}:{PREVIOUS_CACHE_SCHEMA_VERSION}",
+            self.key_prefix, list_id
+        )
+    }
+
     fn circuit_error(&self, operation: &'static str) -> Option<StatusListError> {
         let now = current_millis();
         let open_until = self
@@ -499,6 +508,18 @@ impl StatusListCache for RedisStatusListCache {
                         metrics.misses.add(1, &cache_attrs("redis"));
                         return Ok(None);
                     }
+                    let marker: Option<u64> = self
+                        .with_response_timeout(
+                            "get",
+                            redis::cmd("GET")
+                                .arg(self.marker_key(list_id))
+                                .query_async(&mut connection),
+                        )
+                        .await?;
+                    if marker.is_some_and(|version| record.version < version) {
+                        metrics.misses.add(1, &cache_attrs("redis"));
+                        return Ok(None);
+                    }
                     metrics.hits.add(1, &cache_attrs("redis"));
                     Ok(Some(record))
                 }
@@ -547,6 +568,7 @@ impl StatusListCache for RedisStatusListCache {
                 "invalidate",
                 redis::cmd("DEL")
                     .arg(self.key(list_id))
+                    .arg(self.previous_key(list_id))
                     .query_async(&mut connection),
             )
             .await?;
@@ -563,6 +585,7 @@ impl StatusListCache for RedisStatusListCache {
                 "invalidate",
                 REDIS_INVALIDATE_SCRIPT
                     .key(self.key(list_id))
+                    .key(self.previous_key(list_id))
                     .key(self.marker_key(list_id))
                     .arg(version)
                     .invoke_async(&mut connection),
@@ -954,6 +977,32 @@ mod redis_tests {
             .await
             .expect("invalidate from peer");
         assert_eq!(cache_a.get(&list_id).await.expect("invalidated"), None);
+    }
+
+    #[tokio::test]
+    async fn redis_cache_invalidation_from_previous_schema_clears_current_entry() {
+        let _redis_test_lock = REDIS_TEST_LOCK.lock().await;
+        let redis_url = redis_url().await;
+        let cache = redis_cache(&redis_url, 60);
+        let list_id = format!("mixed-schema-{}", uuid::Uuid::new_v4());
+        cache.put(record(&list_id)).await.expect("warm v2 cache");
+        assert!(cache.get(&list_id).await.expect("read v2 cache").is_some());
+
+        // Model an old pod: it deletes v1 and writes the shared fence, leaving v2 behind.
+        let mut connection = cache.connection("test").await.expect("connect");
+        let _: () = redis::cmd("DEL")
+            .arg(cache.previous_key(&list_id))
+            .query_async(&mut connection)
+            .await
+            .expect("old schema deletes v1");
+        let _: () = redis::cmd("SET")
+            .arg(cache.marker_key(&list_id))
+            .arg(record(&list_id).version + 1)
+            .query_async(&mut connection)
+            .await
+            .expect("old schema advances shared fence");
+
+        assert_eq!(cache.get(&list_id).await.expect("next GET"), None);
     }
 
     #[tokio::test]
