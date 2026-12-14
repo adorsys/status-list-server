@@ -13,6 +13,8 @@ Telemetry behavior is determined primarily by the deployment environment (`APP_E
 | `APP_TELEMETRY__ENVIRONMENT`   | `development`, `production`        | (inherits `APP_ENV`)    | Explicit override for telemetry environment log formatting selection.                                                              |
 | `APP_TELEMETRY__OTLP_ENDPOINT` | URL (e.g. `http://localhost:4317`) | `http://localhost:4317` | Target OTLP gRPC collector endpoint.                                                                                               |
 | `APP_TELEMETRY__SAMPLER_RATIO` | Float `0.0` – `1.0`                | `1.0`                   | Trace sampling ratio (`1.0` = 100% sampling).                                                                                      |
+| `OTEL_METRICS_EXPORTER`        | `otlp`, `prometheus`, `none`       | `otlp`                  | Standard OpenTelemetry exporter list. Production pushes metrics over OTLP only while it names `otlp`; `/metrics` is always served. |
+| `OTEL_RESOURCE_ATTRIBUTES`     | `key=value` pairs, comma-separated | (none)                  | Standard OpenTelemetry resource attributes, such as `service.namespace`, added to traces, logs and pushed metrics.                 |
 
 > [!NOTE]
 > Reusing `APP_ENV` guarantees that applications inheriting standard environment settings automatically use pretty stdout logging in development while exporting structured JSON OTLP data in production.
@@ -109,11 +111,43 @@ opentelemetry-collector:
 
 Default values reference: <https://github.com/open-telemetry/opentelemetry-helm-charts/blob/main/charts/opentelemetry-collector/values.yaml>
 
+### Sending to a Shared Collector
+
+A cluster that runs its own OpenTelemetry Collector doesn't need the bundled one. Turn the
+subchart off and point the server at the shared Collector:
+
+```yaml
+statuslist:
+  env:
+    APP_TELEMETRY__ENABLED: "true"
+    APP_TELEMETRY__OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4317"
+    OTEL_RESOURCE_ATTRIBUTES: "service.namespace=status-list"
+  networkPolicy:
+    telemetryEgress:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: opentelemetry-collector
+
+opentelemetry-collector:
+  enabled: false
+```
+
+Set `APP_TELEMETRY__ENABLED` yourself: without the bundled Collector the chart turns telemetry
+off. `values-datev-staging.yaml` is a complete example.
+
+When a ServiceMonitor scrapes `/metrics`, also set `OTEL_METRICS_EXPORTER=prometheus`, as
+`values-production.yaml` does, so a Collector that forwards metrics to Prometheus doesn't store
+each series twice.
+
 ### Network Policy Considerations
 
 When `statuslist.networkPolicy.enabled=true` is set:
 
-- **Egress** from the status-list-server pod to the collector on OTLP ports `4317` (gRPC) and `4318` (HTTP) is explicitly allowed.
+- **Egress** from the status-list-server pod to the bundled collector on OTLP ports `4317` (gRPC) and `4318` (HTTP) is explicitly allowed.
+- **Egress** on the same ports to the peers in `statuslist.networkPolicy.telemetryEgress` is allowed, for a Collector the release doesn't deploy.
 - The status-list-server pod does **not** receive inbound traffic on collector ports.
 
 ## 3. Local Development Workflow

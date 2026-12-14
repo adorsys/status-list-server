@@ -32,6 +32,11 @@ statuslist:
     # Restores the defaults that values-production.yaml lifts for connect_info.
     APP_RATE_LIMIT__PERMISSIVE_BURST_SIZE: "1000"
     APP_RATE_LIMIT__PERMISSIVE_PERIOD_SECS: "0.005"
+    # Traces and logs go to the cluster's shared Collector.
+    APP_TELEMETRY__ENABLED: "true"
+    APP_TELEMETRY__OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4317"
+    # Groups this release with the other status-list services in the shared backends.
+    OTEL_RESOURCE_ATTRIBUTES: "service.namespace=status-list,deployment.environment.name=production"
   networkPolicy:
     # Database egress is the chart default for the bundled PostgreSQL.
     enabled: true
@@ -73,6 +78,14 @@ statuslist:
         podSelector:
           matchLabels:
             app.kubernetes.io/name: prometheus
+    telemetryEgress:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: opentelemetry-collector
+            app.kubernetes.io/instance: otel-collector
   secretMounts:
     - name: database-credentials
       secretName: statuslist-secret
@@ -102,4 +115,8 @@ tokenSigningCertificate:
 
 autoscaling:
   # One replica, no Redis: the HPA has nothing to scale.
+  enabled: false
+
+opentelemetry-collector:
+  # The cluster's shared Collector takes this release's telemetry.
   enabled: false

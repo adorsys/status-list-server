@@ -305,7 +305,20 @@ fn register_issuer_usage_observers(provider: &SdkMeterProvider) {
     }
 }
 
-/// Run before any instrument is created; production also pushes over OTLP.
+/// The standard `OTEL_METRICS_EXPORTER` list, whose default is `otlp`.
+/// `/metrics` is served whatever it lists, so `prometheus` alone stops the push
+/// where a scrape already collects the same series.
+fn otlp_metrics_requested(exporters: Option<&str>) -> bool {
+    match exporters.map(str::trim) {
+        None | Some("") => true,
+        Some(exporters) => exporters
+            .split(',')
+            .any(|exporter| exporter.trim().eq_ignore_ascii_case("otlp")),
+    }
+}
+
+/// Run before any instrument is created; production also pushes over OTLP
+/// unless `OTEL_METRICS_EXPORTER` leaves `otlp` out.
 pub(crate) fn setup_metrics(
     registry: &Registry,
     config: &TelemetryConfig,
@@ -320,7 +333,10 @@ pub(crate) fn setup_metrics(
         .with_resource(resource)
         .with_reader(prometheus_exporter);
 
-    if config.enabled && config.environment.is_production() {
+    if config.enabled
+        && config.environment.is_production()
+        && otlp_metrics_requested(std::env::var("OTEL_METRICS_EXPORTER").ok().as_deref())
+    {
         let otlp_exporter = MetricExporter::builder()
             .with_tonic()
             .with_endpoint(&config.otlp_endpoint)
@@ -563,6 +579,24 @@ mod tests {
                 families.contains(family),
                 "collector reported a value for {family} but it was not exported; \
                  got {families:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn otlp_metric_export_follows_otel_metrics_exporter() {
+        for (value, expected) in [
+            (None, true),
+            (Some(""), true),
+            (Some("otlp"), true),
+            (Some(" prometheus , OTLP "), true),
+            (Some("prometheus"), false),
+            (Some("none"), false),
+        ] {
+            assert_eq!(
+                otlp_metrics_requested(value),
+                expected,
+                "OTEL_METRICS_EXPORTER={value:?}"
             );
         }
     }

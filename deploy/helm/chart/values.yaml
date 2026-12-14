@@ -304,6 +304,9 @@ statuslist:
     databaseEgress: []
     # Port follows APP_CACHE__PORT, else 6380 with TLS or 6379.
     cacheEgress: []
+    # A Collector this release doesn't deploy, reached on the OTLP ports 4317 and 4318.
+    # The bundled Collector needs no entry.
+    telemetryEgress: []
   resources:
     requests:
       memory: "256Mi"

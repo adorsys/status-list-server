@@ -138,4 +138,13 @@ spec:
             matchLabels:
               app.kubernetes.io/name: opentelemetry-collector
     {{- end }}
+    {{- with .Values.statuslist.networkPolicy.telemetryEgress }}
+    - ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
+      to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
 {{- end }}
