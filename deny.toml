@@ -27,6 +27,9 @@ wildcards = "allow"
 highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
+deny = [
+  { crate = "chrono", wrappers = ["sea-orm", "sea-query", "sqlx-core", "sqlx-mysql", "sqlx-postgres", "sqlx-sqlite"], reason = "RUSTSEC-2026-0543: unmaintained; only sea-orm-migration's defaults may pull it in" },
+]
 skip = []
 skip-tree = []
 
