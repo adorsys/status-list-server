@@ -311,7 +311,7 @@ bootstrap_node() {
 bootstrap_gate() {
     case "$1" in
         rust) bootstrap_default_tools; rust_version_check ;;
-        profiles) require_tool cargo "Install Rust/Cargo."; rust_version_check ;;
+        profiles) require_tool cargo "Install Rust/Cargo."; rust_components clippy; rust_version_check ;;
         wiring) bootstrap_python ;;
         style)
             bootstrap_node

@@ -594,7 +594,7 @@ fn isolated_check_spec(profile: FeatureProfile) -> CommandSpec {
 }
 
 fn check_spec(profile: FeatureProfile) -> CommandSpec {
-    let args = ["check", "--package", "status-list-server", "--all-targets"]
+    let args = ["clippy", "--package", "status-list-server", "--all-targets"]
         .into_iter()
         .chain(profile.cargo_args());
     CommandSpec::new("cargo", args)
@@ -1106,6 +1106,17 @@ mod tests {
                     .args
                     .contains(&OsString::from("--no-default-features")),
                 profile == FeatureProfile::Minimal
+            );
+        }
+    }
+
+    #[test]
+    fn supported_target_checks_run_clippy() {
+        for profile in FeatureProfile::ALL {
+            assert_eq!(
+                check_spec(profile).args.first(),
+                Some(&OsString::from("clippy")),
+                "profile {profile}"
             );
         }
     }
