@@ -8,7 +8,7 @@ ignore = [
   # dependency below the patched 0.39.0 release. Remove this exception when
   # sqlx releases a compatible update.
   "RUSTSEC-2026-0459",
-  # chrono via sea-orm, sqlx and others: unmaintained and unpatched; drop once nothing pulls it in.
+  # chrono is built only through sea-orm-migration's sea-orm defaults; drop once Cargo.lock has none.
   "RUSTSEC-2026-0543",
 ]
 
