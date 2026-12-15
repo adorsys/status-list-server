@@ -95,9 +95,11 @@ list_fields() {
 deployment="${release}-status-list-server-deployment"
 kubectl create namespace "$namespace"
 
+# An older chart may bundle a Collector, on by default; the test needs none.
 helm install "$release" "$previous_chart" -n "$namespace" \
   -f "$values" \
   "${cert_args[@]}" \
+  --set opentelemetry-collector.enabled=false \
   --set-string "statuslist.image.repository=$image" \
   --set-string "statuslist.image.digest=$previous_digest" \
   --wait --timeout 5m

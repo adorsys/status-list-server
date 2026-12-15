@@ -9,7 +9,7 @@ cp .env.template .env
 ```
 
 Compose reads `.env` only; `.env.template` is a reference to copy from and is never loaded.
-For variables listed under `environment:` in `docker-compose.yml`, Compose uses the shell first, then `.env`, then the Compose default. Other variables in `.env` reach the container through `env_file`; Compose does not pass unrelated shell variables through automatically. `APP_TELEMETRY__OTLP_ENDPOINT` is fixed in the Compose file, so setting it in `.env` has no effect. Quote values containing `$` with single quotes, for example `APP_X='a$b'`.
+For variables listed under `environment:` in `docker-compose.yml`, Compose uses the shell first, then `.env`, then the Compose default. Other variables in `.env` reach the container through `env_file`; Compose does not pass unrelated shell variables through automatically. Quote values containing `$` with single quotes, for example `APP_X='a$b'`.
 
 ## Docker Compose profiles
 
@@ -65,14 +65,14 @@ For the telemetry stack, set `GRAFANA_ADMIN_PASSWORD` in your local `.env` or
 shell before starting it. Grafana refuses to start with an empty password:
 
 ```bash
-APP_TELEMETRY__ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose --profile observability up -d
 ```
 
 Profiles can be combined. To configure the server to use PostgreSQL and ACME, and export telemetry, set `GRAFANA_ADMIN_PASSWORD` and run:
 
 ```bash
-FEATURES=postgres,aws APP_TELEMETRY__ENABLED=true \
+FEATURES=postgres,aws OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose -f docker-compose.yml -f compose/postgres.yml \
     --profile postgres --profile acme --profile aws \
     --profile observability up -d --build

@@ -33,6 +33,3 @@ statuslist:
 postgres:
   persistence:
     enabled: false
-
-opentelemetry-collector:
-  enabled: false

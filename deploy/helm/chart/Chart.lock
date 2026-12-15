@@ -2,8 +2,5 @@ dependencies:
 - name: postgres
   repository: oci://registry-1.docker.io/cloudpirates
   version: 0.8.2
-- name: opentelemetry-collector
-  repository: https://open-telemetry.github.io/opentelemetry-helm-charts
-  version: 0.169.0
-digest: sha256:c735b4834fdfc52d7ae78f953bf5fa0224943a9ccef2909b4bc2976432e6ba10
-generated: "2026-09-01T09:08:22.474361767+01:00"
+digest: sha256:9c47b8070540998ff1e9a3dce86a2c926226121ddc40fe48318cd0ac72812c69
+generated: "2026-12-14T14:22:25.503826031Z"

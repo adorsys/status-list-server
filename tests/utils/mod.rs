@@ -75,8 +75,7 @@ fn fixture_config() -> Config {
         "limits": {"max_body_size_bytes": 2097152, "max_status_index": 100000,
             "max_statuses_per_request": 5000, "max_serialized_list_size": 1048576,
             "max_lists_per_issuer": 1000, "list_quota_transition": false},
-        "telemetry": {"environment": "development", "enabled": false,
-            "otlp_endpoint": "http://localhost:4317", "sampler_ratio": 1.0},
+        "telemetry": {"environment": "development", "sampler_ratio": 1.0},
         "watcher": {"poll_interval_secs": 30}
     })).unwrap()
 }

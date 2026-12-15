@@ -60,7 +60,7 @@ export GRAFANA_ADMIN_PASSWORD='choose-a-local-password'
 
 ```bash
 # from the repository root
-FEATURES=postgres,aws APP_TELEMETRY__ENABLED=true \
+FEATURES=postgres,aws OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose -f docker-compose.yml -f compose/postgres.yml \
     --profile postgres --profile acme --profile aws \
     --profile observability up -d --build
