@@ -117,7 +117,11 @@ be dropped while another index led by `issuer` exists.
 ### `status_list_id_registry`
 
 Permanently reserves every status-list ID ever published. Existing IDs are
-backfilled by the migration. A row remains after status-list data is deleted,
+backfilled by the migration with `retired_at` and `deleted_at` null; the actual
+retirement time is recorded only when a list is permanently deleted. On MySQL,
+the `INSERT ... SELECT` backfill can hold shared locks on source rows under the
+default `REPEATABLE READ` isolation, so concurrent status-list updates may wait
+for the backfill to finish. A row remains after status-list data is deleted,
 so an old Referenced Token cannot resolve to a later list from another issuer.
 It also records the original issuer and, once the list is deleted, its
 retirement and deletion times.

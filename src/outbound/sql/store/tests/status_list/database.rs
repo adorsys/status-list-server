@@ -729,7 +729,7 @@ pub(super) async fn assert_status_list_id_registry_migration_backfills(
 
     for (list_id, issuer, retired_at) in [
         ("list-active", "issuer-active", None),
-        ("list-retired", "issuer-retired", Some(123)),
+        ("list-retired", "issuer-retired", None),
     ] {
         let row = status_list_id_registry::Entity::find_by_id(list_id)
             .one(db.as_ref())

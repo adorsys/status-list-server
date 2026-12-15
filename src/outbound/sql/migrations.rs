@@ -129,15 +129,15 @@ pub(crate) mod status_list_id_registry {
             let sql = match backend {
                 DatabaseBackend::MySql => {
                     "INSERT IGNORE INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
-                     SELECT list_id, issuer, retired_at, NULL FROM status_lists"
+                     SELECT list_id, issuer, NULL, NULL FROM status_lists"
                 }
                 DatabaseBackend::Sqlite => {
                     "INSERT OR IGNORE INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
-                     SELECT list_id, issuer, retired_at, NULL FROM status_lists"
+                     SELECT list_id, issuer, NULL, NULL FROM status_lists"
                 }
                 _ => {
                     "INSERT INTO status_list_id_registry (list_id, issuer, retired_at, deleted_at) \
-                     SELECT list_id, issuer, retired_at, NULL FROM status_lists ON CONFLICT DO NOTHING"
+                     SELECT list_id, issuer, NULL, NULL FROM status_lists ON CONFLICT DO NOTHING"
                 }
             };
             manager.get_connection().execute_unprepared(sql).await?;
