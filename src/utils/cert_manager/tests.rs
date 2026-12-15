@@ -863,7 +863,7 @@ async fn test_refresh_material_cache_replaces_cached_chain() {
 }
 
 fn setup_test_metrics_registry() -> (
-    std::sync::MutexGuard<'static, ()>,
+    tokio::sync::MutexGuard<'static, ()>,
     prometheus::Registry,
     opentelemetry_sdk::metrics::SdkMeterProvider,
 ) {

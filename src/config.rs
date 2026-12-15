@@ -251,6 +251,15 @@ impl RateLimitConfig {
                             "rate_limit.trusted_proxies: `{value}` is not an IP address or CIDR network"
                         ))
                     })
+                    .and_then(|network| {
+                        if network.prefix_len() == 0 {
+                            Err(ConfigError::Message(format!(
+                                "rate_limit.trusted_proxies: `{value}` trusts every address"
+                            )))
+                        } else {
+                            Ok(network)
+                        }
+                    })
             })
             .collect()
     }
@@ -942,6 +951,9 @@ pub struct CertConfig {
     pub email: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
+    /// Extended Key Usage OID as its arcs, by default id-kp-oauthStatusSigning
+    /// (1.3.6.1.5.5.7.3.45). ACME builds request it in the CSR; other builds
+    /// require it and digitalSignature on the signing leaf and reject anyExtendedKeyUsage.
     #[serde(deserialize_with = "deserialize_vec_from_string_or_vec")]
     #[serde(default)]
     pub eku: Vec<u64>,
@@ -1915,6 +1927,14 @@ impl Config {
                 ))
             })?;
         }
+        #[cfg(feature = "acme")]
+        crate::utils::scheduler::CronSchedule::parse(&config.server.cert.renewal_cron_schedule)
+            .map_err(|err| {
+                ConfigError::Message(format!(
+                    "Invalid server.cert.renewal_cron_schedule {:?}: {err}",
+                    config.server.cert.renewal_cron_schedule
+                ))
+            })?;
         config.cache.validate(config.telemetry.environment)?;
         if config.server.profile.is_hosted() && config.database.backend == DatabaseBackend::Memory {
             return Err(ConfigError::Message(format!(
@@ -2002,7 +2022,7 @@ fn base_builder() -> Result<ConfigBuilder<DefaultState>, ConfigError> {
         .set_default("database.pool.idle_timeout_secs", 600u64)?
         .set_default("database.pool.max_lifetime_secs", 1800u64)?
         .set_default("server.cert.email", "admin@example.com")?
-        .set_default("server.cert.eku", vec![1, 3, 6, 1, 5, 5, 7, 3, 30])?
+        .set_default("server.cert.eku", vec![1, 3, 6, 1, 5, 5, 7, 3, 45])?
         .set_default("server.cert.organization", "adorsys GmbH & CO KG")?
         .set_default(
             "server.cert.acme_directory_url",
@@ -2197,6 +2217,7 @@ mod tests {
         assert_eq!(config.server.cert.store.certificate, None);
         assert_eq!(config.server.cert.store.signing_key, None);
         assert_eq!(config.server.cert.signing_key_cache_ttl, 0);
+        assert_eq!(config.server.cert.eku, [1, 3, 6, 1, 5, 5, 7, 3, 45]);
 
         assert_eq!(config.rate_limit.strict_burst_size, 10);
         assert_eq!(config.rate_limit.strict_period_secs, 60);
@@ -2685,6 +2706,19 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "acme")]
+    #[test]
+    fn invalid_renewal_cron_schedule_fails_at_load() {
+        let err =
+            Config::load_from_overrides(&[("server.cert.renewal_cron_schedule", "0 0 * * *")])
+                .expect_err("a five-field schedule must be rejected");
+        assert!(
+            err.to_string()
+                .contains("Invalid server.cert.renewal_cron_schedule \"0 0 * * *\""),
+            "unexpected error: {err}"
+        );
+    }
+
     #[test]
     fn test_dns_provider_resolution() {
         let default_dns = DnsConfig::default();
@@ -3099,6 +3133,16 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("rate_limit.trusted_proxies"), "{value}: {err}");
+        }
+    }
+
+    #[test]
+    fn test_universal_trusted_proxy_ranges_fail_loading() {
+        for value in ["0.0.0.0/0", "::/0"] {
+            let err = Config::load_from_overrides(&[("rate_limit.trusted_proxies", value)])
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("trusts every address"), "{value}: {err}");
         }
     }
 

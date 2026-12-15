@@ -41,7 +41,7 @@ same `401 invalid_token` body. A valid admin without `issuers:read` receives
 `403 insufficient_scope` with the required scope in `WWW-Authenticate`.
 Successful responses use `Cache-Control: no-store`; API errors use
 `Cache-Control: no-store, max-age=0`.
-The admin issuer API has a separate per-client-address budget, configured by
+The admin issuer API has a separate budget keyed on the TCP peer address, configured by
 `APP_RATE_LIMIT__ADMIN_BURST_SIZE` (default 100) and
 `APP_RATE_LIMIT__ADMIN_PERIOD_SECS` (default 1 second per replenished request).
 Excess reads or writes return JSON `429 too_many_requests` with `Retry-After`.
@@ -62,7 +62,7 @@ inserts before that position are observed on a new traversal.
 
 ## Usage and validators
 
-Usage reports the actual number of persisted lists, including during a quota
+Usage reports the actual number of active lists, including during a quota
 transition, and the issuer tier's `max_lists`. Key usage counts the keys that
 hold one of the tier's `max_keys` slots: active keys whose `not_after` has not
 passed, including keys staged for rotation. `keys_limit` is the tier's

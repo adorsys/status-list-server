@@ -55,7 +55,9 @@ helm dependency update ./deploy/helm/chart
 # uses its provider-neutral appVersion (-fscert). Override the tag only when
 # you want a specific cloud variant or a locally loaded image.
 helm install statuslist-local ./deploy/helm/chart \
-  -n local -f ./deploy/helm/chart/values-local.yaml
+  -n local -f ./deploy/helm/chart/values-local.yaml \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.crt=test_data/certs/dev.crt' \
+  --set-file 'statuslist.fallbackSecret.stringData.statuslist\.key=test_data/certs/dev.key'
 
 # 4. Verify
 kubectl get pods -n local
@@ -68,9 +70,9 @@ curl http://localhost:8002/health/ready
 ```
 
 > **Certificate caveat for local runs:** the provider-neutral `-fscert` image requires certificate
-> and signing-key files mounted into the pod. `values-local.yaml` includes disposable local sample
-> material and mounts it through `statuslist.secretMounts`; for non-local runs, provide your own
-> Secret-backed files or choose an image/provider configuration that matches your environment.
+> and signing-key files mounted into the pod. The install command loads the development fixture
+> into the fallback Secret, and `values-local.yaml` mounts it. For non-local runs, provide your own
+> Secret-backed files or choose an image variant that matches your environment.
 > See the entry "Pod `Running` but never binds the HTTP port" in `troubleshooting.md`.
 
 `values-local.yaml` only overrides what differs from the neutral defaults (disabled Ingress/ESO, NodePort/external reachability, lighter resource requests). The chart renders `statuslist-secret` by default through `statuslist.fallbackSecret.enabled=true`. If pods fail with `CreateContainerConfigError`, confirm that either the fallback Secret rendered or your ESO/existing-Secret mode creates `statuslist-secret` in the namespace. See [LOCAL_DEPLOYMENT.md](LOCAL_DEPLOYMENT.md) for a more detailed local walkthrough.
@@ -200,6 +202,8 @@ under its current tier. Each pod reads them from the database at startup and
 every 60 seconds, so every pod reports the cluster-wide value, at most a minute
 old: aggregate `issuer_lists` across pods with `max`, not `sum`.
 `issuer_lists` is the per-issuer counter the list quota is enforced against;
+it counts active lists only, including after retirement, so existing metric consumers keep the
+same series with a reduced value when lists are retired;
 while the quota awaits `list-quota enable`, pods of the previous release leave
 it short.
 `issuer_rate_limited_total` is per pod, so `sum` it. Rate limits are held per
@@ -298,7 +302,7 @@ The subject URI is fixed when a status list is published. Changing
 
 ### Expose the service through Envoy Gateway
 
-Instead of the Ingresses, the chart can render Gateway API routes with Envoy
+Alongside or instead of the Ingresses, the chart can render Gateway API routes with Envoy
 Gateway rate limits. [`deploy/helm/README.md`](../deploy/helm/README.md#gateway-api-mode)
 lists the values, and [architecture](architecture.md#edge-and-server-layers)
 explains how the edge and server limits fit together.
@@ -307,12 +311,15 @@ explains how the edge and server limits fit together.
 
 - **Envoy must see each client's own address.** The edge limits key on the peer
   of each connection Envoy accepts, and Envoy appends that address to
-  `X-Forwarded-For` for the server. If a load balancer replaces it, every client
-  behind it shares one bucket at the edge, and nothing logs a warning. The
-  server keys them on the load balancer too, unless its address is in
-  `APP_RATE_LIMIT__TRUSTED_PROXIES`, as an internal NLB in the EKS node subnets
-  can be. Then the server skips it and keys on the `X-Forwarded-For` entry the
-  client wrote, so keep such a load balancer out of the trusted range. On AWS:
+  `X-Forwarded-For` for the server. The reference ClientTrafficPolicy uses
+  `directSourceIP: {}` so the edge keys on the TCP peer, regardless of incoming
+  forwarding headers. Envoy removes incoming `X-Forwarded-For` before it
+  appends the observed peer for the server. Forged forwarding headers cannot
+  split either address budget. The reference requires an NLB with instance
+  targets and `externalTrafficPolicy: Local`. If a load balancer replaces the peer
+  address, every client behind it shares one bucket at the edge, and nothing
+  logs a warning. The
+  server keys them on the load balancer too. On AWS:
   - An NLB with `ip` targets does not preserve client addresses for TCP or TLS
     by default. Set
     `service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true`
@@ -323,22 +330,23 @@ explains how the edge and server limits fit together.
   - IPv6 clients that reach IPv4 targets always arrive with the NLB's address.
     Use proxy protocol v2, or keep the load balancer IPv4-only.
   - An L7 load balancer or CDN in front, such as an ALB or CloudFront, becomes
-    Envoy's peer and passes the client address in `X-Forwarded-For`. For each
-    one, raise `numTrustedHops` in the ClientTrafficPolicy by one and add its
-    addresses to `APP_RATE_LIMIT__TRUSTED_PROXIES`; otherwise the server keys
-    every client on it. Clients must not reach Envoy around it, or they choose
-    their own edge key.
+    Envoy's peer and passes the client address in `X-Forwarded-For`. This
+    reference topology then gives its clients one shared edge bucket. To use
+    forwarded addresses for separate buckets, use a separately reviewed
+    ClientTrafficPolicy and restrict direct access to Envoy to those proxies.
+    In Envoy Gateway v1.10, `xForwardedFor.numTrustedHops: 0` and `1` both
+    select the rightmost XFF address for the edge bucket. Use that mode only
+    when a trusted upstream overwrites XFF and direct access is blocked.
 - **Only Envoy may reach the public and management ports.** Set
   `APP_RATE_LIMIT__TRUSTED_PROXIES` to the Envoy pods' addresses, in practice the
   pod CIDR. Trusting the whole CIDR is safe only because the overlay's
   NetworkPolicy admits the Envoy proxies alone, so the CNI must enforce
   NetworkPolicy. On EKS, turn on network policy in the VPC CNI; pods there take
   addresses from the node subnets, so the trusted range is wider still.
-- **Callers inside the trusted range choose their server-side key.** A pod in
-  that range that calls through Envoy is treated as a proxy: the server skips
-  the address Envoy appended for it and keys on the next `X-Forwarded-For` entry
-  to the left, which the pod wrote itself. Envoy's own limit still keys on the
-  pod's address.
+- **Do not forward a caller-supplied chain.** The VPC CNI assigns ordinary pods
+  addresses in the same node subnets as Envoy. If Envoy forwards their XFF,
+  the server can skip the appended pod address and accept a forged address.
+  The ClientTrafficPolicy removes incoming XFF before Envoy appends the peer.
 - **Turning the NetworkPolicy on closes more than the edge.** It also closes the
   admin port and restricts egress: set `adminIngress` or `prometheusIngress` for
   Prometheus and the portal, `databaseEgress` for an external database and
@@ -346,75 +354,119 @@ explains how the edge and server limits fit together.
 - The overlay selects the Envoy pods of the reference `statuslist` Gateway in
   `envoy-gateway-system`, where Envoy Gateway runs proxies by default. Adjust
   its selectors for another Gateway or namespace.
-- Use Envoy Gateway v1.9.2 or newer: earlier releases keep only 20 client
-  addresses per route in each replica. The reference was checked with v1.9.3,
-  and v1.9 reaches end of life on 14 February 2027.
+- Use Envoy Gateway v1.10.0 on Kubernetes v1.34–v1.37. Check the cluster
+  version before upgrading; v1.10 does not support Kubernetes v1.33. The
+  reference was checked with v1.10.0, which retains 10,000 client addresses
+  per route in each replica.
 - Leave `preserveRouteOrder` unset in the EnvoyProxy, so that on a shared
   hostname the management route's regular expression is matched before the
   public `/` prefix.
 
-#### Rollout
+#### Ownership and prerequisites
 
-1. Edit the Redis URL in `deploy/helm/envoy-gateway.yaml`, and the TLS Secret
-   and route namespace in `deploy/helm/envoy-gateway-platform.yaml`. Then install
-   Envoy Gateway and apply the platform resources:
+The cluster provisioning project owns the Envoy Gateway controller, Gateway API
+CRDs, `envoy-gateway-system` namespace and deployer RBAC. This repository owns
+its application-specific `GatewayClass`, `EnvoyProxy`, `Gateway`,
+`ClientTrafficPolicy` and the Certificate in that namespace. Apply
+[`envoy-gateway-certificate.yaml`](../deploy/helm/envoy-gateway-certificate.yaml)
+and [`envoy-gateway-platform.yaml`](../deploy/helm/envoy-gateway-platform.yaml)
+only after the controller and CRDs are ready. The certificate lists the server
+and portal hostnames explicitly. To issue it before DNS cutover, configure the
+issuer to solve both names with DNS-01 or provide another verified issuance
+path; the portal's HTTP-01 challenge cannot rely on a hostname that has not
+yet been routed to its solver.
+The reference EnvoyProxy uses the cluster's existing AWS service controller to
+request an internet-facing NLB with instance targets. It also sets
+`externalTrafficPolicy: Local`, two proxy replicas on separate nodes, preferred
+zone spread and a one-pod disruption budget. The cluster needs two schedulable
+nodes before applying it. Verify the generated Service and actual target group
+before routing traffic. The deployment identity
+needs `get`, `list`, `watch`, `create`, `update`, `patch` and `delete` for `HTTPRoute` and
+`BackendTrafficPolicy` in the application namespace; the deploy workflow
+checks these permissions before it changes the release.
 
-   ```bash
-   helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.9.3 \
-     --namespace envoy-gateway-system --create-namespace -f deploy/helm/envoy-gateway.yaml
-   kubectl apply -f deploy/helm/envoy-gateway-platform.yaml
-   ```
+Production values live in the repository. The deploy workflow reads one
+`HELM_VALUES_ARGS` list for certificate preflight and the Helm upgrade. Add
+`values-envoy-gateway.yaml` to that list in a reviewed change to enable the
+routes. It disables the nginx Ingresses by default; set
+`statuslist.ingress.enabled=true` in the same reviewed values list when both
+edges must serve during a handoff. Set trusted proxy ranges to the addresses
+Envoy uses when it connects to the server. With the AWS VPC CNI, Envoy shares
+node subnets with other pods, so removing nginx does not by itself narrow those
+ranges. The NetworkPolicy must admit only edge pods to the server ports, and
+Envoy removes caller-supplied `X-Forwarded-For` before appending the observed
+peer.
 
-   Only global rules need Redis. Until it runs, the rate limit service cannot
-   start, and the local limits work regardless.
-2. Upgrade the release with `values-envoy-gateway.yaml` after your environment
-   overlays and before your site values, which set
-   `APP_RATE_LIMIT__TRUSTED_PROXIES`. The overlay sets
-   `APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for`, and the render
-   fails without it or the trusted proxies. Over `values-production.yaml`, the
-   overlay also undoes that file's `connect_info` stopgap, so the server keys
-   each client by address with the default permissive limit. Check that the
-   routes and policies are accepted and that no server pod warns about an
-   untrusted proxy:
+#### DNS handoff and verification
 
-   ```bash
-   kubectl get httproute,backendtrafficpolicy -n <namespace>
-   kubectl logs -l app.kubernetes.io/name=status-list-server -n <namespace> --tail=-1 \
-     | grep 'ignoring X-Forwarded-For' || echo "no untrusted proxy"
-   ```
+When an Ingress and Gateway serve the same hostname during a handoff, set
+`statuslist.ingress.externalDnsEnabled=false` in a reviewed release before
+another DNS writer takes ownership. This retains the Ingress but makes
+ExternalDNS use annotation-only hostname discovery without a hostname
+annotation. Inspect Ingress rules, TLS hosts (including wildcards), Services,
+and the authoritative records to confirm no source still claims the name.
+Record the DNS writer, target, TTL and rollback route for each hostname.
 
-3. Point DNS at the Envoy Service's address and issue the certificate the
-   Gateway listener references. external-dns reads HTTPRoute hostnames through
-   its `gateway-httproute` source; the Ingress annotations no longer apply.
-4. Send one request from each of two networks, then check that Envoy's access
-   log shows two different `downstream_remote_address` values. If both show the
-   same address, the load balancer is hiding clients; fix that first.
+Before changing DNS, pin probes to Envoy's load balancer while retaining the
+real hostname for TLS verification:
 
-   ```bash
-   kubectl logs -n envoy-gateway-system -c envoy --tail=20 \
-     -l gateway.envoyproxy.io/owning-gateway-name=statuslist
-   ```
+```bash
+curl --connect-to "<host>:443:${ENVOY_LB_HOST}:443" "https://<host>/"
+```
 
-5. For a cap across Envoy replicas, run Redis for the rate limit service, then
-   set `statuslist.gateway.rateLimit.global.enabled=true`. The rules start in
-   shadow mode, which counts without rejecting. Right after the upgrade, check
-   that both policies are still accepted: Envoy Gateway answers `500` on the
-   routes of a policy it cannot apply. Once the counts look right, set
-   `statuslist.gateway.rateLimit.global.shadowMode=false`.
-6. To roll back, set `statuslist.gateway.enabled=false`. The Ingresses render
-   again, and DNS has to move back with them.
+Verify valid TLS, accepted routes and resolved backends for every application.
+From two external networks, exhaust one network's intended application address
+budget and verify the other still succeeds. Check every server pod's logs over
+that window for unexpected `ignoring X-Forwarded-For` warnings. Exercise both
+edge and application limits. Repeat after removing the old Ingress, and inspect
+authoritative DNS after reconciliation and through the old record TTL.
+
+The reference Gateway exposes HTTPS on port 443 only. Add and verify an HTTP
+redirect listener if clients need port 80. Its HTTPS listeners set
+`Strict-Transport-Security: max-age=15724800; includeSubDomains`.
+
+Keep the old Ingress with `externalDnsEnabled=false` through the rollback
+window. Move each hostname's explicit DNS record back to its verified old
+target if needed; do not delete it and let a wildcard choose the target. Once
+the Ingress is removed, restoring it requires a reviewed release and promotion
+through the tag-only deploy workflow.
+
+#### Enable global per-address rate limits
+
+The per-replica rules work without Redis. Global rules require Envoy Gateway's
+rate-limit service and a dedicated Redis, separate from the application's
+optional status-list cache. The cluster platform owner provisions and operates
+that Redis and the controller's rate-limit service, with the Redis backend set
+in its Terraform-managed controller values. This repository's
+[`envoy-gateway.yaml`](../deploy/helm/envoy-gateway.yaml) is the kind test
+reference for those settings. The application chart only controls the
+`BackendTrafficPolicy` rules. Keep global rules disabled until Redis and the
+rate-limit service are ready.
+
+1. In reviewed application values, set
+   `statuslist.gateway.rateLimit.global.enabled=true` and leave
+   `statuslist.gateway.rateLimit.global.shadowMode=true`. Verify both public and
+   management `BackendTrafficPolicy` resources report `Accepted=True`, both
+   routes stay healthy, and neither returns `500` because a policy cannot be
+   applied. Shadow mode observes the global budget without rejecting requests.
+2. After the shadow-mode observations match the intended address budgets, set
+   `statuslist.gateway.rateLimit.global.shadowMode=false` in another reviewed
+   values change. Verify policy acceptance and the global `429` cap across two
+   replicas. The controller's `failClosed=false` setting keeps the per-replica
+   and server limits active during a Redis outage.
 
 #### Verify the cap across two Envoy replicas
 
 This sends sustained load from one address; run it in a test cluster or a quiet
 window, with the global rules enforced (`shadowMode=false`).
 
-1. Give the Gateway two Envoy replicas and wait for both:
+1. Confirm the reference EnvoyProxy's two replicas are ready on distinct nodes.
+   Change its committed manifest if a different replica count is needed:
 
    ```bash
-   kubectl patch envoyproxy statuslist -n envoy-gateway-system --type merge \
-     -p '{"spec":{"provider":{"kubernetes":{"envoyDeployment":{"replicas":2}}}}}'
    kubectl wait pod -n envoy-gateway-system --for condition=Ready --timeout 120s \
+     -l gateway.envoyproxy.io/owning-gateway-name=statuslist
+   kubectl get pods -n envoy-gateway-system -o wide \
      -l gateway.envoyproxy.io/owning-gateway-name=statuslist
    ```
 
@@ -1020,6 +1072,7 @@ here; a test fails until it does.
 | `m20261024_000001_issuer_keys_carry_over` | Yes: an older release resolves keys from the registry and ignores `issuer_keys` and the `source` marker | None; keep the rows (re-running is not supported) | Holds legacy `credentials` kids and key material as `reserved` rows. Nothing authenticates until an operator adopts the key into the registry. Credentials created after the upgrade are not carried |
 | `m20261105_000001_static_key_revocations` | Schema-compatible: an older release ignores the table, but rollback does not preserve revocation enforcement if an old registry file is restored | Keep the table and revocations; use a registry compatible with the older release that excludes revoked keys from active `keys`, then verify rejection | Current releases retain static key revocations across restarts and registry file restores |
 | `m20261109_000001_registry_coordination` | Schema-compatible: an older release ignores the lock and claims tables, but does not enforce cross-pod hosted/static serialization | Keep both tables; do not rely on cross-pod coordination until all pods run the new release | Current releases reserve admitted static identities and serialize registry reloads with hosted key writes |
+| `m20261123_000001_status_list_retirement` | **No, if any list is retired:** older releases ignore the timestamp, advertise retired lists and allow writes to them | Roll forward; keep the column and active-list counts | Existing lists start with `retired_at` null. Retired rows and their history remain readable; `recount` counts only active rows |
 
 ### Preparing existing management credentials
 
@@ -1028,7 +1081,9 @@ Helm deployments must explicitly set
 deployment (for example, `https://statuslist.prod.example.com/api/v1`). Give
 an independent staging deployment a different value, even if both environments
 register the same issuer key. The release-tag profile below upgrades the existing
-production release, so it retains that release's production audience. The
+`statuslist` release, so it retains that release's audience. That release runs
+the hosted profile, so its signing identity must not be trusted as a production
+status provider; see the [trust model](trust-model.md#hosted-profile-on-an-existing-release). The
 `values-datev-staging.yaml` filename reflects the #733 migration objective; it
 does not create an isolated staging release. Production chart rendering fails if
 the audience is empty. Issuers must
@@ -1037,10 +1092,13 @@ include that configured value in their management tokens' `aud` claim.
 The release-tag deployment uses `values-aws.yaml`, `values-production.yaml`,
 `values-fscert.yaml`, and `values-datev-staging.yaml`, in that order, in the
 existing `statuslist` namespace.
-`values-fscert.yaml` selects the `fscert` image; the last overlay
-(`values-datev-staging.yaml`) selects the in-memory cache, disables
-autoscaling, and runs one application replica. The in-memory cache is local to
-that pod, so status updates invalidate the cache used by subsequent reads. Its
+`values-fscert.yaml` selects the `fscert` image. The last overlay,
+[`values-datev-staging.yaml`](../deploy/helm/chart/values-datev-staging.yaml),
+holds the release's settings and runs it on the hosted profile, behind the
+shared ingress-nginx controller as its edge; see
+[hosted profile on an existing release](hosted-sandbox.md#hosted-profile-on-an-existing-release).
+It runs one application replica on the in-memory cache, which is local to that
+pod, so status updates invalidate the cache used by subsequent reads. Its
 management audience remains `https://statuslist.eudi-adorsys.com/api/v1`.
 Issuers calling this deployment must put this value in their management tokens'
 `aud` claim. The workflow selects the `status-list-server-issuers` ConfigMap as
@@ -1099,29 +1157,40 @@ This identity may be shared across the cluster. Restrict who can edit this
 namespace's SecretStore and ExternalSecret until a dedicated ESO service account
 and AWS role limited to the statuslist entries are in place (tracked in #773).
 
-The `fscert` image reads a dedicated token-signing certificate and private key
-from `statuslist-token-signing`. The chart creates a cert-manager `Certificate`
-for the exact host `statuslist.eudi-adorsys.com`, issued by the
-`letsencrypt-prod` ClusterIssuer, with an ECDSA P-256 key that rotates on
-renewal, starting 30 days before expiry. Integrators that pin the public key
-must update their pin when cert-manager rotates the key. Verify that cert-manager
-and this ClusterIssuer are available before
-upgrading. cert-manager writes `tls.crt` and `tls.key` to the Secret; the pod
-mounts them as `statuslist.crt` and `statuslist.key`. Do not reuse the
-`statuslist-tls` ingress Secret for token signing. Verify
-`kubectl get certificate statuslist-token-signing -n statuslist` reports Ready
-and check the certificate-expiry alerts after deployment.
+The `fscert` image mounts `tls.crt` and `tls.key` from the signing Secret.
+The certificate bundle contains the leaf followed by one intermediate. The
+leaf carries the status-signing EKU (`1.3.6.1.5.5.7.3.45`) and
+`digitalSignature` key usage. Ingress uses its own `statuslist-tls` Secret.
 
-The public ACME certificate has the `serverAuth` extended key usage, as the
-current AWS signer does. Confirm integrator profiles accept that usage; a
-document-signing certificate requires a different issuer.
+Set `tokenSigningCertificate.duration` to a 30–90 day lifetime and
+`tokenSigningCertificate.renewBefore` to a shorter renewal lead. For example,
+a 60-day leaf with a 30-day renewal lead uses `1440h` and `720h`.
+Set the `slo.certExpiry*` thresholds to page within the remaining recovery
+window. The file-backed expiry gauge tracks the earliest expiry in the mounted
+bundle, including the intermediate.
+
+Tagged deployments require the approved root PEM at
+`docs/trust/adorsys-status-list-root.pem` and an infrastructure-managed
+Certificate with the same name as the signing Secret. The Certificate must
+be ready for its current generation. Before switching pods, a short-lived
+Job runs `check-signing` in the same digest-pinned, attested server image as the
+rollout. It verifies the two-certificate chain against the approved root, the
+exact public DNS SAN, the signing purpose, and the matching P-256 key. The deploy
+role needs access to read the Certificate, create and read the Job, and
+read the verifier pod's logs.
+
+To switch signers for a running release, stage a separately named Certificate
+and Secret. Set the `signing-material` mount's `secretName` to the staged name
+and set `tokenSigningCertificate.enabled=false` in the release overlay.
+Confirm that the previous signing Secret will survive the upgrade and keep
+it available for rollback.
 
 Once the file-backed release is stable and rollback to the AWS signer is no
 longer planned, deactivate the IAM key in `statuslist-aws-credentials`, remove
 the old app-managed ACME material, and delete the unused `REDIS_PASSWORD` from
 Secrets Manager. Keep all three until that decision. A Helm uninstall or
-rollback does not remove the `statuslist-token-signing` Secret; delete it and
-its private key manually only when no deployment still uses it.
+rollback does not remove the cert-manager signing Secret by default. Delete it and
+its private key through the infrastructure change process once no deployment uses it.
 
 Before deploying this chart to either EKS or Datev, verify that the installed
 ESO CRDs serve `external-secrets.io/v1beta1` for ExternalSecret and SecretStore.
@@ -1129,8 +1198,10 @@ The chart still renders that version; Datev's own ExternalSecret uses `v1`.
 Plan a separate chart migration to `v1` after checking both clusters.
 
 Before triggering a tagged release, provide the `status-list-server-issuers`
-ConfigMap in `statuslist`; the workflow checks for it before running Helm. The
-deploy role's EKS access entry and `statuslist-deployer` RoleBinding must also
+ConfigMap in `statuslist`. The workflow checks for an enabled admin principal
+with keys and both issuer scopes, and for the EKS network-policy agent to be
+enabled and ready. The deploy role needs read access to the `aws-node`
+DaemonSet in `kube-system`. The deploy role's EKS access entry and `statuslist-deployer` RoleBinding must also
 cover `statuslist` (see ADORSYS-GIS/wallet-eks-env#68; they currently point at
 `statuslist-production`), or the check fails with an RBAC error. Set the
 repository-level GitHub Actions variable
@@ -1434,7 +1505,7 @@ Do not bypass this gate. It is the only check that establishes a signed statemen
 
 - **External Secrets Operator**: needed only when you choose ESO secret delivery; the default fallback Secret path does not require ESO CRDs.
 - **Ingress controller + cert-manager**: needed only if you enable the Ingress / TLS path.
-- **Envoy Gateway**: needed only for the Gateway API mode, v1.9.2 or newer.
+- **Envoy Gateway**: needed only for the Gateway API mode, v1.10.0 on Kubernetes v1.34–v1.37.
 - **Your cloud provider**: for Workload Identity roles and any AWS/GCP/Azure backends the application uses.
 
 ## Upgrading to the Three-Listener Architecture

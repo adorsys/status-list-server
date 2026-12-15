@@ -59,7 +59,7 @@ The runner uses repository configurations unless an explicit flag is shown.
 | Rust format                         | Default | `cargo fmt --all --check`                                                                                                                                                                                                                             |
 | Build                               | Default | `cargo build --workspace --all-targets --all-features`                                                                                                                                                                                                |
 | Memory-only build                   | Default | `cargo check --no-default-features --features memory`                                                                                                                                                                                                 |
-| Feature profiles                    | Full    | `cargo xtask check-profiles` checks isolated libraries and supported targets for every profile, with warnings denied |
+| Feature profiles                    | Full    | `cargo xtask check-profiles` checks isolated libraries and runs Clippy on supported targets for every profile, with warnings denied |
 | Release image features              | Default | Read `ARG FEATURES` from Dockerfile; `cargo check --workspace --features "$features"`                                                                                                                                                                 |
 | Domain purity                       | Default | Grep `src/domain/` for the same infrastructure imports as CI                                                                                                                                                                                          |
 | Clippy                              | Default | `cargo clippy --workspace --all-targets --all-features -- -D warnings`                                                                                                                                                                                |
@@ -92,9 +92,9 @@ Dedicated local-runner tests compare version constants with the workflows and
 pinned action references. Release variants are read directly from CI.yml. All
 CI Helm jobs explicitly pin the same version.
 Some versions come from pinned action implementations rather than workflow
-inputs: cargo-deny-action v2.1.1 embeds cargo-deny 0.20.2;
-markdownlint-cli2-action v24.2.0 embeds markdownlint-cli2 0.23.2;
-setup-tombi v1.8.9 defaults to Tombi 1.8.9; trivy-action v0.36.0 defaults to
+inputs: cargo-deny-action v2.1.2 embeds cargo-deny 0.21.0;
+markdownlint-cli2-action v25.0.0 embeds markdownlint-cli2 0.24.0;
+setup-tombi v1.11.3 defaults to Tombi 1.11.3; trivy-action v0.36.0 defaults to
 Trivy 0.70.0. Zizmor, OpenTelemetry Collector, Prometheus, and Jaeger use the same
 digest-pinned images as CI. Multi-platform manifest digests preserve architecture
 selection while preventing mutable tags from changing the checked image. A matching
@@ -132,6 +132,8 @@ change host limits, remove unrelated containers, or skip failing tests.
 GitHub-only behavior is intentionally excluded: checkout token permissions,
 workflow scheduling/concurrency, Actions caches and annotations, SARIF/code
 scanning uploads, artifact uploads, and `ci-success` aggregation of job statuses.
+The Envoy Gateway kind job in Helm Checks is not mirrored either: run
+`scripts/check-envoy-gateway-kind.sh` by hand, with kind and Docker installed.
 Local gates execute sequentially, collect failures, and return a non-zero final
 status if any gate fails or is skipped. Individual commands still stop their
 gate on failure. Coverage HTML and KubeLinter SARIF are still produced locally. The

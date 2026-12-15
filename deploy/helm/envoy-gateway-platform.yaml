@@ -20,9 +20,33 @@ spec:
   provider:
     type: Kubernetes
     kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: statuslist
+                  gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
+            - maxSkew: 1
+              topologyKey: topology.kubernetes.io/zone
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: statuslist
+                  gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
+      envoyPDB:
+        minAvailable: 1
       envoyService:
         # Keeps the client address; Cluster would rewrite it to a node address.
         externalTrafficPolicy: Local
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: nlb
+          service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -33,20 +57,34 @@ spec:
   gatewayClassName: statuslist
   listeners:
     - name: https
+      hostname: statuslist.eudi-adorsys.com
       protocol: HTTPS
       port: 443
       tls:
         mode: Terminate
         certificateRefs:
-          # A Secret in this namespace, covering both hostnames.
+          # The Certificate manifest creates this Secret in this namespace.
           - name: statuslist-tls
       allowedRoutes:
         namespaces:
           from: Selector
           selector:
             matchLabels:
-              # The application chart's namespace.
               kubernetes.io/metadata.name: statuslist
+    - name: portal-https
+      hostname: statuslist-portal.eudi-adorsys.com
+      protocol: HTTPS
+      port: 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: statuslist-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: status-list-portal
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
@@ -59,6 +97,14 @@ spec:
       kind: Gateway
       name: statuslist
   clientIPDetection:
-    xForwardedFor:
-      # Add one per CDN or L7 load balancer in front of Envoy.
-      numTrustedHops: 0
+    # The reference NLB preserves the TCP source address; incoming XFF is untrusted.
+    directSourceIP: {}
+  headers:
+    # The server trusts Envoy's appended peer, so discard any caller-supplied chain.
+    earlyRequestHeaders:
+      remove:
+        - X-Forwarded-For
+    lateResponseHeaders:
+      set:
+        - name: Strict-Transport-Security
+          value: max-age=15724800; includeSubDomains

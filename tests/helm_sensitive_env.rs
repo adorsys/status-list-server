@@ -4,7 +4,7 @@ use std::{
     process::{Command, Output},
 };
 
-use status_list_server::config::{ClientIpSource, Config};
+use status_list_server::config::{ClientIpSource, Config, ServerProfile};
 
 fn copy_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).expect("failed to create test chart directory");
@@ -1307,6 +1307,21 @@ fn helm_documents(rendered: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The developer portal's admin callers: its server and reminders pods, never its migration job.
+fn portal_admin_peer() -> serde_json::Value {
+    serde_json::json!({
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "status-list-portal"}},
+        "podSelector": {
+            "matchLabels": {"app.kubernetes.io/name": "status-list-portal"},
+            "matchExpressions": [{
+                "key": "app.kubernetes.io/component",
+                "operator": "In",
+                "values": ["server", "reminders"]
+            }]
+        }
+    })
+}
+
 #[test]
 fn hosted_ingress_isolates_admin_with_shared_and_separate_hostnames() {
     for management_host in ["", "management.sandbox.invalid"] {
@@ -1445,13 +1460,7 @@ fn hosted_policy_scopes_admin_and_conditionally_allows_prometheus() {
             .unwrap();
         let peers = admin["from"].as_array().unwrap();
         assert_eq!(peers.len(), if monitor == "true" { 2 } else { 1 });
-        assert_eq!(
-            peers[0],
-            serde_json::json!({
-                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "sandbox-portal"}},
-                "podSelector": {"matchLabels": {"app.kubernetes.io/name": "sandbox-portal-backend"}}
-            })
-        );
+        assert_eq!(peers[0], portal_admin_peer());
         if monitor == "true" {
             assert_eq!(
                 peers[1],
@@ -1599,6 +1608,68 @@ fn hosted_deployment_requires_admin_audience_and_trusted_controller_addresses() 
 }
 
 #[test]
+fn hosted_edge_requires_forwarded_keying_and_edge_only_policy_peers() {
+    for (flag, setting, expected) in [
+        (
+            "--set",
+            "statuslist.env.APP_RATE_LIMIT__CLIENT_IP_SOURCE=connect_info",
+            "hosted ingress requires \
+             statuslist.env.APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for",
+        ),
+        (
+            "--set",
+            "statuslist.env.APP_RATE_LIMIT__CLIENT_IP_SOURCE=null,\
+             statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=,\
+             statuslist.ingress.management.enabled=false",
+            "hosted ingress requires \
+             statuslist.env.APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for",
+        ),
+        (
+            "--set",
+            "statuslist.networkPolicy.ingress=null",
+            "hosted NetworkPolicy requires public edge peers",
+        ),
+        (
+            "--set",
+            "statuslist.networkPolicy.managementIngress=null",
+            "hosted NetworkPolicy requires management edge peers",
+        ),
+        (
+            "--set-json",
+            "statuslist.networkPolicy.ingress=[{}]",
+            "every edge peer to name a podSelector",
+        ),
+        (
+            "--set-json",
+            r#"statuslist.networkPolicy.ingress=[{"namespaceSelector":{}}]"#,
+            "does not allow an unrestricted namespaceSelector",
+        ),
+        (
+            "--set-json",
+            r#"statuslist.networkPolicy.managementIngress=[{"ports":[]}]"#,
+            "every edge peer to name a podSelector",
+        ),
+    ] {
+        let Some(output) = render_helm_failure(&[
+            "-f",
+            "deploy/helm/chart/values-hosted.yaml",
+            "--set",
+            "statuslist.ingress.externalDnsHostname=sandbox.invalid",
+            "--set",
+            "statuslist.ingress.tls.secretName=sandbox-edge-tls",
+            "--set",
+            "statuslist.env.APP_MANAGEMENT_AUTH__AUDIENCES=https://sandbox.invalid/api/v1",
+            flag,
+            setting,
+        ]) else {
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{setting}: {stderr}");
+    }
+}
+
+#[test]
 fn hosted_scan_script_rejects_exposure_and_missing_authentication() {
     let python = Command::new("python3").arg("--version").output();
     if !python.is_ok_and(|output| output.status.success()) {
@@ -1678,45 +1749,81 @@ fn gateway_mode_off_renders_no_gateway_api_resources() {
 }
 
 #[test]
-fn gateway_mode_renders_routes_and_policies_instead_of_ingresses() {
+fn ingress_dns_handoff_keeps_routes_without_claiming_the_hostname() {
+    let Some(rendered) = render_helm(&[
+        "--set",
+        "statuslist.ingress.management.enabled=true",
+        "--set",
+        "statuslist.ingress.externalDnsEnabled=false",
+        "--set-string",
+        "statuslist.ingress.externalDnsHostname=statuslist.example.com",
+    ]) else {
+        return;
+    };
+    let documents = helm_documents(&rendered);
+    for ingress in of_kind(&documents, "Ingress") {
+        let annotations = &ingress["metadata"]["annotations"];
+        assert_eq!(
+            annotations["external-dns.alpha.kubernetes.io/ingress-hostname-source"],
+            "annotation-only"
+        );
+        assert!(
+            annotations
+                .get("external-dns.alpha.kubernetes.io/hostname")
+                .is_none()
+        );
+        assert_eq!(
+            ingress["spec"]["rules"][0]["host"],
+            "statuslist.example.com"
+        );
+    }
+}
+
+#[test]
+fn gateway_mode_renders_routes_and_ingresses_independently() {
     for (management, routes) in [("true", 2), ("false", 1)] {
-        let Some(documents) = render_gateway(&[
-            "--set",
-            "statuslist.ingress.enabled=true",
-            "--set",
-            &format!("statuslist.ingress.management.enabled={management}"),
-        ]) else {
-            return;
-        };
-        assert!(of_kind(&documents, "Ingress").is_empty());
-        let route_names: Vec<&str> = of_kind(&documents, "HTTPRoute")
-            .iter()
-            .map(|route| route["metadata"]["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(route_names.len(), routes);
-        for route in of_kind(&documents, "HTTPRoute") {
+        for ingress_enabled in ["true", "false"] {
+            let Some(documents) = render_gateway(&[
+                "--set",
+                &format!("statuslist.ingress.enabled={ingress_enabled}"),
+                "--set",
+                &format!("statuslist.ingress.management.enabled={management}"),
+            ]) else {
+                return;
+            };
             assert_eq!(
-                route["spec"]["parentRefs"],
-                serde_json::json!([{
-                    "name": "statuslist",
-                    "namespace": "envoy-gateway-system",
-                    "sectionName": "https"
-                }])
+                of_kind(&documents, "Ingress").len(),
+                if ingress_enabled == "true" { routes } else { 0 }
             );
-        }
-        let policies = of_kind(&documents, "BackendTrafficPolicy");
-        assert_eq!(policies.len(), routes);
-        for policy in policies {
-            let name = policy["metadata"]["name"].as_str().unwrap();
-            assert!(route_names.contains(&name), "{name}");
-            assert_eq!(
-                policy["spec"]["targetRefs"],
-                serde_json::json!([{
-                    "group": "gateway.networking.k8s.io",
-                    "kind": "HTTPRoute",
-                    "name": name
-                }])
-            );
+            let route_names: Vec<&str> = of_kind(&documents, "HTTPRoute")
+                .iter()
+                .map(|route| route["metadata"]["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(route_names.len(), routes);
+            for route in of_kind(&documents, "HTTPRoute") {
+                assert_eq!(
+                    route["spec"]["parentRefs"],
+                    serde_json::json!([{
+                        "name": "statuslist",
+                        "namespace": "envoy-gateway-system",
+                        "sectionName": "https"
+                    }])
+                );
+            }
+            let policies = of_kind(&documents, "BackendTrafficPolicy");
+            assert_eq!(policies.len(), routes);
+            for policy in policies {
+                let name = policy["metadata"]["name"].as_str().unwrap();
+                assert!(route_names.contains(&name), "{name}");
+                assert_eq!(
+                    policy["spec"]["targetRefs"],
+                    serde_json::json!([{
+                        "group": "gateway.networking.k8s.io",
+                        "kind": "HTTPRoute",
+                        "name": name
+                    }])
+                );
+            }
         }
     }
 }
@@ -2047,6 +2154,60 @@ fn envoy_gateway_overlay_admits_only_envoy_pods() {
 }
 
 #[test]
+fn enabled_edges_combine_only_their_public_and_management_peers() {
+    let base = [
+        "-f",
+        "deploy/helm/chart/values-aws.yaml",
+        "-f",
+        "deploy/helm/chart/values-production.yaml",
+        "-f",
+        "deploy/helm/chart/values-fscert.yaml",
+        "-f",
+        "deploy/helm/chart/values-datev-staging.yaml",
+    ];
+    let Some(nginx_render) = render_helm(&base) else {
+        return;
+    };
+    let mut gateway_args = base.to_vec();
+    gateway_args.extend(["-f", "deploy/helm/chart/values-envoy-gateway.yaml"]);
+    let gateway_render = render_helm(&gateway_args).unwrap();
+    let mut overlap_args = gateway_args.clone();
+    overlap_args.extend(["--set", "statuslist.ingress.enabled=true"]);
+    let overlap_render = render_helm(&overlap_args).unwrap();
+
+    let policy = |render: &str| {
+        let docs = helm_documents(render);
+        of_kind(&docs, "NetworkPolicy")[0]["spec"].clone()
+    };
+    let nginx = policy(&nginx_render);
+    let gateway = policy(&gateway_render);
+    let overlap = policy(&overlap_render);
+    for index in [0, 1] {
+        let nginx_peers = nginx["ingress"][index]["from"].as_array().unwrap();
+        let gateway_peers = gateway["ingress"][index]["from"].as_array().unwrap();
+        let overlap_peers = overlap["ingress"][index]["from"].as_array().unwrap();
+        assert_eq!(
+            overlap_peers,
+            &nginx_peers
+                .iter()
+                .chain(gateway_peers)
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(overlap["ingress"][2], nginx["ingress"][2]);
+    assert_eq!(overlap["egress"], nginx["egress"]);
+    assert_eq!(
+        of_kind(&helm_documents(&overlap_render), "Ingress").len(),
+        2
+    );
+    assert_eq!(
+        of_kind(&helm_documents(&overlap_render), "HTTPRoute").len(),
+        2
+    );
+}
+
+#[test]
 fn envoy_gateway_overlay_restores_the_permissive_defaults_over_production() {
     let permissive = |args: &[&str]| {
         render_helm(args).map(|rendered| {
@@ -2097,6 +2258,161 @@ fn envoy_gateway_overlay_over_production_loads_as_application_config() {
         Some(ClientIpSource::RightmostXForwardedFor)
     );
     assert_eq!(config.rate_limit.trusted_proxies, ["10.244.0.0/16"]);
+}
+
+fn release_environment() -> serde_json::Value {
+    let workflow = fs::read_to_string(".github/workflows/deploy.yml")
+        .expect("failed to read the deploy workflow");
+    let workflow: serde_json::Value =
+        serde_saphyr::from_str(&workflow).expect("deploy workflow must be valid YAML");
+    workflow["jobs"]["deploy"]["env"].clone()
+}
+
+fn release_values_args() -> Vec<String> {
+    let environment = release_environment();
+    let args = environment["HELM_VALUES_ARGS"]
+        .as_str()
+        .expect("deploy environment must define HELM_VALUES_ARGS")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(
+        args.iter()
+            .any(|arg| arg.ends_with("values-datev-staging.yaml")),
+        "unexpected HELM_VALUES_ARGS: {args:?}"
+    );
+    args
+}
+
+fn release_public_host() -> String {
+    release_environment()["PUBLIC_HOST"]
+        .as_str()
+        .expect("deploy environment must define PUBLIC_HOST")
+        .to_owned()
+}
+
+/// Renders the release exactly as deploy.yml does, without the audiences and
+/// trusted proxies the other helpers inject.
+fn render_release() -> Option<String> {
+    if !helm_available() {
+        if env::var_os("CI").is_some() {
+            panic!("helm is required for helm_sensitive_env tests in CI");
+        }
+        eprintln!("skipping Helm render assertions because helm is not installed");
+        return None;
+    }
+    let chart_dir = dependency_free_chart();
+    let output = Command::new("helm")
+        .arg("template")
+        .arg("statuslist")
+        .arg(&chart_dir)
+        .arg("-f")
+        .arg(chart_dir.join("values.yaml"))
+        .args(["--namespace", "statuslist"])
+        .args(release_values_args())
+        .output()
+        .expect("failed to execute helm template");
+    assert!(
+        output.status.success(),
+        "the deploy.yml values must render on their own: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(String::from_utf8(output.stdout).expect("helm template output should be valid UTF-8"))
+}
+
+#[test]
+fn release_overlays_load_as_a_hosted_application_config() {
+    let Some(rendered) = render_release() else {
+        return;
+    };
+    let env = rendered_env(&rendered);
+    assert_eq!(
+        env.iter()
+            .find(|(name, _)| name == "APP_SERVER__CERT__EKU")
+            .map(|(_, value)| value.as_str()),
+        Some("1,3,6,1,5,5,7,3,45"),
+    );
+    let overrides = env
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<Vec<_>>();
+    let config = Config::load_from_overrides(&overrides).expect("release config must load");
+    assert_eq!(config.server.profile, ServerProfile::Hosted);
+    assert_eq!(config.server.domain, release_public_host());
+    assert_eq!(
+        config.server.links.portal.as_deref(),
+        Some("https://statuslist-portal.eudi-adorsys.com")
+    );
+    assert_ne!(
+        config.management_auth.audiences,
+        config.admin_auth.audiences
+    );
+    // Every client is keyed on its own address behind the edge, under the default limits.
+    let defaults = Config::load_from_overrides(&[]).expect("default config must load");
+    assert_eq!(
+        config.rate_limit.client_ip_source,
+        Some(ClientIpSource::RightmostXForwardedFor)
+    );
+    assert!(!config.rate_limit.trusted_proxies.is_empty());
+    assert_eq!(
+        config.rate_limit.permissive_burst_size,
+        defaults.rate_limit.permissive_burst_size
+    );
+    assert_eq!(
+        config.rate_limit.permissive_period,
+        defaults.rate_limit.permissive_period
+    );
+}
+
+#[test]
+fn release_policy_admits_the_portal_and_prometheus_to_admin_and_only_the_edge_elsewhere() {
+    let Some(rendered) = render_release() else {
+        return;
+    };
+    let documents = helm_documents(&rendered);
+    let policy = of_kind(&documents, "NetworkPolicy")[0];
+    let ingress = policy["spec"]["ingress"].as_array().unwrap();
+    let rule = |port: u64| {
+        ingress
+            .iter()
+            .find(|rule| rule["ports"][0]["port"] == port)
+            .unwrap_or_else(|| panic!("no ingress rule for port {port}"))
+    };
+    assert_eq!(
+        rule(8002)["from"],
+        serde_json::json!([
+            portal_admin_peer(),
+            {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "monitoring"}},
+                "podSelector": {"matchLabels": {"app.kubernetes.io/name": "prometheus"}}
+            }
+        ])
+    );
+    let nginx = serde_json::json!([{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
+        "podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "ingress-nginx",
+            "app.kubernetes.io/component": "controller",
+            "app.kubernetes.io/instance": "ingress-nginx"
+        }}
+    }]);
+    for port in [8000, 8001] {
+        assert_eq!(
+            rule(port)["from"],
+            nginx,
+            "port {port} must admit only the edge's pods"
+        );
+    }
+    let database = policy["spec"]["egress"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rule| rule["ports"][0]["port"] == 5432)
+        .expect("database egress rule");
+    assert_eq!(
+        database["to"],
+        serde_json::json!([{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "postgres"}}}])
+    );
 }
 
 #[test]
@@ -2215,6 +2531,48 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         .find(|listener| listener["name"] == parent["sectionName"])
         .unwrap();
     assert_eq!(listener["protocol"], "HTTPS");
+    assert_eq!(listener["hostname"], "statuslist.eudi-adorsys.com");
+    assert_eq!(
+        listener["allowedRoutes"]["namespaces"]["selector"]["matchLabels"]["kubernetes.io/metadata.name"],
+        "statuslist"
+    );
+    let portal_listener = gateway["spec"]["listeners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listener| listener["name"] == "portal-https")
+        .unwrap();
+    assert_eq!(
+        portal_listener["hostname"],
+        "statuslist-portal.eudi-adorsys.com"
+    );
+    assert_eq!(
+        portal_listener["allowedRoutes"]["namespaces"]["selector"]["matchLabels"]["kubernetes.io/metadata.name"],
+        "status-list-portal"
+    );
+    let certificate: serde_json::Value = serde_saphyr::from_str(include_str!(
+        "../deploy/helm/envoy-gateway-certificate.yaml"
+    ))
+    .unwrap();
+    assert_eq!(
+        certificate["spec"]["dnsNames"],
+        serde_json::json!([
+            "statuslist.eudi-adorsys.com",
+            "statuslist-portal.eudi-adorsys.com"
+        ])
+    );
+    for listener in [listener, portal_listener] {
+        let certificate_ref = &listener["tls"]["certificateRefs"][0];
+        assert_eq!(certificate_ref["name"], certificate["spec"]["secretName"]);
+        assert!(
+            certificate_ref["namespace"].is_null()
+                || certificate_ref["namespace"] == gateway["metadata"]["namespace"]
+        );
+    }
+    assert_eq!(
+        certificate["metadata"]["namespace"],
+        gateway["metadata"]["namespace"]
+    );
     assert_eq!(
         gateway["spec"]["gatewayClassName"],
         class["metadata"]["name"]
@@ -2232,6 +2590,38 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         proxy["spec"]["provider"]["kubernetes"]["envoyService"]["externalTrafficPolicy"],
         "Local"
     );
+    let kubernetes = &proxy["spec"]["provider"]["kubernetes"];
+    assert_eq!(kubernetes["envoyDeployment"]["replicas"], 2);
+    assert_eq!(kubernetes["envoyPDB"]["minAvailable"], 1);
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][0]["topologyKey"],
+        "kubernetes.io/hostname"
+    );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][0]["whenUnsatisfiable"],
+        "DoNotSchedule"
+    );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][1]["topologyKey"],
+        "topology.kubernetes.io/zone"
+    );
+    assert_eq!(
+        kubernetes["envoyDeployment"]["pod"]["topologySpreadConstraints"][1]["whenUnsatisfiable"],
+        "ScheduleAnyway"
+    );
+    let annotations = &kubernetes["envoyService"]["annotations"];
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-type"],
+        "nlb"
+    );
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled"],
+        "true"
+    );
+    assert_eq!(
+        annotations["service.beta.kubernetes.io/aws-load-balancer-scheme"],
+        "internet-facing"
+    );
     assert_eq!(
         client["spec"]["targetRefs"],
         serde_json::json!([{
@@ -2241,11 +2631,22 @@ fn envoy_gateway_platform_reference_matches_the_overlay() {
         }])
     );
     assert_eq!(
-        client["spec"]["clientIPDetection"]["xForwardedFor"]["numTrustedHops"],
-        0
+        client["spec"]["clientIPDetection"],
+        serde_json::json!({ "directSourceIP": {} })
+    );
+    assert_eq!(
+        client["spec"]["headers"]["earlyRequestHeaders"]["remove"],
+        serde_json::json!(["X-Forwarded-For"])
+    );
+    assert_eq!(
+        client["spec"]["headers"]["lateResponseHeaders"]["set"][0],
+        serde_json::json!({
+            "name": "Strict-Transport-Security",
+            "value": "max-age=15724800; includeSubDomains"
+        })
     );
 
-    for peers in ["ingress", "managementIngress"] {
+    for peers in ["gatewayIngress", "gatewayManagementIngress"] {
         let peer = &overlay["statuslist"]["networkPolicy"][peers][0];
         assert_eq!(
             peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],

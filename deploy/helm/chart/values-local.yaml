@@ -18,8 +18,6 @@ statuslist:
 
   fallbackSecret:
     enabled: true
-    generatedCertificate:
-      enabled: true
 
   image:
     pullPolicy: IfNotPresent

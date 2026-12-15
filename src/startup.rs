@@ -314,7 +314,10 @@ fn build_governor_configs(
         GovernorConfigBuilder::default()
             .burst_size(config.admin_burst_size)
             .period(Duration::from_secs(config.admin_period_secs))
-            .key_extractor(ClientKeyExtractor(client))
+            .key_extractor(ClientKeyExtractor(Arc::new(ClientAddress::new(
+                crate::config::ClientIpSource::ConnectInfo,
+                Vec::new(),
+            ))))
             .finish()
             .ok_or_else(|| eyre!("admin governor requires non-zero burst_size and period"))?,
     );
@@ -2204,7 +2207,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_clients_behind_a_trusted_proxy_have_their_own_admin_bucket() {
+    async fn test_admin_uses_the_connection_address_even_in_a_trusted_subnet() {
         let admin = admin_with_one_request(&[("rate_limit.trusted_proxies", "10.0.0.0/8")]).await;
         let proxy = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
 
@@ -2215,8 +2218,10 @@ mod tests {
             StatusCode::OK
         );
         assert_contract_429(admin_read(&admin, proxy, Some("192.0.2.99, 203.0.113.1")).await).await;
+        assert_contract_429(admin_read(&admin, proxy, Some("203.0.113.2")).await).await;
+        let other_peer = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
         assert_eq!(
-            admin_read(&admin, proxy, Some("203.0.113.2"))
+            admin_read(&admin, other_peer, Some("203.0.113.1"))
                 .await
                 .status(),
             StatusCode::OK
@@ -2261,17 +2266,13 @@ mod tests {
         assert!(parsed.is_loopback());
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn http_metrics_middleware_records_route_and_status() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
@@ -2351,17 +2352,13 @@ mod tests {
         );
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn http_metrics_listener_label_is_not_unknown() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let telemetry = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,
@@ -2418,18 +2415,14 @@ mod tests {
         );
     }
 
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "metrics_test_lock must stay held while tests swap the global meter provider"
-    )]
     #[tokio::test]
     async fn panicking_handler_records_5xx_metric() {
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
         use tower_http::catch_panic::CatchPanicLayer;
 
-        let _metrics_guard = metrics_test_lock();
+        let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
         let config = crate::config::TelemetryConfig {
             environment: crate::config::TelemetryEnvironment::Development,

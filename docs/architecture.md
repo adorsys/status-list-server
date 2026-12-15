@@ -212,15 +212,18 @@ startup fails unless `admission_burst_size` is at least
 `tiers.standard.write_burst_size`, so it never refuses a single standard
 issuer before that issuer's own budget does.
 
-The client address comes from `rate_limit.client_ip_source`
+The public and management client address comes from `rate_limit.client_ip_source`
 (`APP_RATE_LIMIT__CLIENT_IP_SOURCE`), which production must set.
 `connect_info` keys on the TCP peer. `rightmost_x_forwarded_for` reads
 `X-Forwarded-For` only when the peer is listed in `rate_limit.trusted_proxies`
 (`APP_RATE_LIMIT__TRUSTED_PROXIES`, a comma-separated list of addresses or CIDR
 networks), from the right: it skips entries that are themselves trusted
-proxies and keys on the first one that is not. That entry was appended by a
-trusted proxy, so a client cannot choose it; anything a client puts further
-left is ignored, as are `X-Real-Ip` and `Forwarded`. Every `X-Forwarded-For`
+proxies and keys on the first one that is not. When the last proxy appends the
+observed client address and the client is outside the trusted ranges, the
+client cannot choose that entry; anything it puts further left is ignored, as
+are `X-Real-Ip` and `Forwarded`. A caller inside a trusted range can make the
+server skip its address and use a forged entry; reserve those ranges for proxy
+pods or prove such callers cannot reach this route. Every `X-Forwarded-For`
 header line counts, in order, and an unparsable entry, including one that
 carries a port, ends the walk at the nearest trusted address. IPv6 addresses are
 keyed by their /64, since one subscriber usually holds a whole /64.
@@ -237,7 +240,9 @@ every client shares the ingress address, and so every budget. The first
 `X-Forwarded-For` received from an untrusted peer is logged as a warning.
 Clients behind one NAT address still share their buckets. Idle buckets are
 dropped every 60 seconds, and the `rate_limiter_keys` gauge reports how many
-each limiter still holds, labelled by `limiter`.
+each limiter still holds, labelled by `limiter`. The admin listener always
+uses the TCP peer address for its bucket, even if the peer is in a trusted
+proxy range.
 
 The order on management routes is: writes gate (admission, then `auth`,
 then failure accounting), issuer limit, handler. When any bucket is
@@ -265,7 +270,8 @@ in front of the server. Each layer limits what it can identify:
   through a rate limit service backed by Redis, and let requests pass when that
   service cannot answer. No route leads to the admin listener.
 - **Server.** The tiers above stay as a safety net. Behind Envoy they key on the
-  address Envoy appends to `X-Forwarded-For`, which needs
+  address Envoy appends to `X-Forwarded-For` after removing the caller's
+  forwarding header, which needs
   `rate_limit.client_ip_source=rightmost_x_forwarded_for` and
   `rate_limit.trusted_proxies` covering the Envoy pods. Only the server can
   apply an issuer's budget, because only the server verifies the issuer.
@@ -381,10 +387,12 @@ exclusive lock while it checks, so a publish in flight is either counted by
 the check or refused by the enforced quota. The memory backend enforces the
 quota from startup.
 
-It bounds lists **per issuer**, not in total. Only the operator can add an
-issuer, so the registry bounds the number of issuers. Lists cannot be deleted
-through the API, so an issuer at its quota stays there until the operator
-raises it, which is possible only up to the aggregation page size (see
+It bounds active lists **per issuer**, not in total. Only the operator can add an
+issuer, so the registry bounds the number of issuers. An operator can retire a
+list after its issuer confirms no live Referenced Token points to it. Retirement
+removes the list from aggregation and releases its quota slot, but preserves
+direct and historical reads. It rejects subsequent writes. An operator can
+unretire it when the issuer remains within the quota (see
 [troubleshooting](troubleshooting.md#status-list-quota)).
 
 ### Status list aggregation

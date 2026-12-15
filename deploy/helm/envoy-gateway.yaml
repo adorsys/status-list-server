@@ -1,4 +1,5 @@
-# Values for the Envoy Gateway chart, not the application chart.
+# Reference values for the kind check's Envoy Gateway install. Production
+# controller values are managed in the cluster Terraform repository.
 config:
   envoyGateway:
     rateLimit:

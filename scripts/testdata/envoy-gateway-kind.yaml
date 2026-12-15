@@ -9,12 +9,6 @@ statuslist:
     APP_TELEMETRY__ENVIRONMENT: "development"
     # kind's default pod subnet.
     APP_RATE_LIMIT__TRUSTED_PROXIES: "10.244.0.0/16"
-  fallbackSecret:
-    generatedCertificate:
-      enabled: true
-      commonName: statuslist.kind.test
-      dnsNames:
-        - statuslist.kind.test
   secretMounts:
     - name: database-credentials
       secretName: statuslist-secret

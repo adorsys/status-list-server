@@ -1,3 +1,11 @@
+#[cfg(not(any(
+    feature = "memory",
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "mysql"
+)))]
+compile_error!("enable a storage backend feature: memory, sqlite, postgres or mysql");
+
 #[cfg(test)]
 mod test_fixtures;
 #[cfg(test)]

@@ -1,0 +1,15 @@
+# Apply after creating envoy-gateway-system and before the Gateway.
+# This certificate is independent of the nginx Ingress-owned certificate.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: statuslist-tls
+  namespace: envoy-gateway-system
+spec:
+  secretName: statuslist-tls
+  dnsNames:
+    - statuslist.eudi-adorsys.com
+    - statuslist-portal.eudi-adorsys.com
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer

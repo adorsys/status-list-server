@@ -444,7 +444,7 @@ mod tests {
         > {
             Err(
                 crate::domain::models::status_list::StatusListError::Backend(Box::new(
-                    std::io::Error::new(std::io::ErrorKind::Other, "signing certificate expired"),
+                    std::io::Error::other("signing certificate expired"),
                 )),
             )
         }

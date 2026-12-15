@@ -349,10 +349,6 @@ criteria = "safe-to-deploy"
 version = "0.4.45"
 criteria = "safe-to-deploy"
 
-[[exemptions.chrono-tz]]
-version = "0.10.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.ciborium]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
@@ -466,7 +462,7 @@ version = "1.5.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.croner]]
-version = "3.0.1"
+version = "5.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.crossbeam-channel]]
@@ -563,18 +559,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.derive-where]]
 version = "1.7.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.derive_builder]]
-version = "0.20.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.derive_builder_core]]
-version = "0.20.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.derive_builder_macro]]
-version = "0.20.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.derive_more]]
@@ -681,6 +665,10 @@ criteria = "safe-to-deploy"
 version = "0.12.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.form_urlencoded]]
+version = "1.2.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.forwarded-header-value]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -770,11 +758,11 @@ version = "0.3.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.google-cloud-auth]]
-version = "1.15.0"
+version = "1.19.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.google-cloud-gax]]
-version = "1.13.0"
+version = "1.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.google-cloud-gax-internal]]
@@ -802,7 +790,7 @@ version = "1.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.google-cloud-wkt]]
-version = "1.7.0"
+version = "1.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.governor]]
@@ -855,10 +843,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.http]]
 version = "1.5.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.http-body]]
-version = "0.4.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.http-body]]
@@ -997,12 +981,24 @@ criteria = "safe-to-deploy"
 version = "0.2.35"
 criteria = "safe-to-deploy"
 
+[[exemptions.jiff]]
+version = "1.0.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.jiff-core]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.jiff-core]]
+version = "1.0.2"
+criteria = "safe-to-deploy"
+
 [[exemptions.jiff-static]]
 version = "0.2.35"
+criteria = "safe-to-deploy"
+
+[[exemptions.jiff-static]]
+version = "1.0.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.jiff-tzdb]]
@@ -1051,10 +1047,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.jsonschema-value]]
 version = "0.60.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.jsonwebtoken]]
-version = "10.4.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.jsonwebtoken]]
@@ -1397,14 +1389,6 @@ criteria = "safe-to-deploy"
 version = "0.4.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.phf]]
-version = "0.12.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.phf_shared]]
-version = "0.12.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.pin-project]]
 version = "1.1.13"
 criteria = "safe-to-deploy"
@@ -1415,10 +1399,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
 version = "0.2.17"
-criteria = "safe-to-deploy"
-
-[[exemptions.pin-utils]]
-version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.pkcs8]]
@@ -1791,7 +1771,7 @@ version = "1.0.229"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
-version = "1.0.151"
+version = "1.0.157"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_path_to_error]]
@@ -1856,10 +1836,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.simple_asn1]]
 version = "0.6.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.siphasher]]
-version = "1.0.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.slab]]
@@ -1927,15 +1903,7 @@ version = "0.3.0"
 criteria = "safe-to-run"
 
 [[exemptions.strum]]
-version = "0.27.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.strum]]
 version = "0.28.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.strum_macros]]
-version = "0.27.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.strum_macros]]
@@ -2032,10 +2000,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tinystr]]
 version = "0.8.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.tokio-cron-scheduler]]
-version = "0.15.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]
@@ -2195,7 +2159,7 @@ version = "0.6.1"
 criteria = "safe-to-run"
 
 [[exemptions.url]]
-version = "2.5.8"
+version = "2.5.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.urlencoding]]
