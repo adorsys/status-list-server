@@ -417,6 +417,43 @@ on_every_backend!(assert_delete_retired_requires_retention_and_keeps_tombstone:
     test_mysql_delete_retired_requires_retention_and_keeps_tombstone,
     test_postgres_delete_retired_requires_retention_and_keeps_tombstone);
 
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_delete_retired_deduplicates_case_insensitive_ids() {
+    let test_db = mysql_helpers::MysqlTestDb::start().await;
+    let db = test_db.connection().await;
+    seed_retirement_lists(&db).await;
+    list_quota::set_retired(
+        &db,
+        &["first".into()],
+        true,
+        &retirement_tiers(3, 3),
+        &standard_registry(),
+    )
+    .await
+    .expect("retire list");
+
+    let retired_at = 1_000_000;
+    let mut list: crate::outbound::sql::models::status_lists::ActiveModel =
+        crate::outbound::sql::models::status_lists::Entity::find_by_id("first")
+            .one(&*db)
+            .await
+            .expect("find list")
+            .expect("list exists")
+            .into();
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+    list.retired_at = Set(Some(retired_at));
+    list.update(&*db).await.expect("age retired list");
+
+    let eligible = retired_at + i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap();
+    let deleted = list_quota::delete_retired(&db, &["first".into(), "FIRST".into()], eligible, 0)
+        .await
+        .expect("case variants resolve to one stored row");
+
+    assert_eq!(deleted, ["first"]);
+    assert_eq!(fixtures::list_count(&db, "issuer").await, 2);
+}
+
 async fn assert_delete_retired_rejects_unretired_lists_atomically(
     db: Arc<DatabaseConnection>,
     backend: &str,
