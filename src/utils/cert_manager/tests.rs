@@ -867,19 +867,14 @@ fn setup_test_metrics_registry() -> (
     prometheus::Registry,
     opentelemetry_sdk::metrics::SdkMeterProvider,
 ) {
-    use crate::config::{TelemetryConfig, TelemetryEnvironment};
-    use crate::utils::metrics::setup_metrics;
+    use crate::utils::metrics::{MetricsExport, setup_metrics};
     use opentelemetry_sdk::Resource;
 
     let metrics_guard = metrics_test_lock();
     let registry = prometheus::Registry::new();
-    let config = TelemetryConfig {
-        environment: TelemetryEnvironment::Development,
-        sampler_ratio: 1.0,
-    };
     let meter_provider = setup_metrics(
         &registry,
-        &config,
+        MetricsExport::ScrapeOnly,
         Resource::builder()
             .with_service_name("cert-manager-test")
             .build(),

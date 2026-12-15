@@ -2268,19 +2268,15 @@ mod tests {
 
     #[tokio::test]
     async fn http_metrics_middleware_records_route_and_status() {
-        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
+        use crate::utils::metrics::{MetricsExport, metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
         let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
-        let config = crate::config::TelemetryConfig {
-            environment: crate::config::TelemetryEnvironment::Development,
-            sampler_ratio: 1.0,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -2352,19 +2348,15 @@ mod tests {
 
     #[tokio::test]
     async fn http_metrics_listener_label_is_not_unknown() {
-        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
+        use crate::utils::metrics::{MetricsExport, metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
 
         let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
-        let telemetry = crate::config::TelemetryConfig {
-            environment: crate::config::TelemetryEnvironment::Development,
-            sampler_ratio: 1.0,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &telemetry,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -2413,20 +2405,16 @@ mod tests {
 
     #[tokio::test]
     async fn panicking_handler_records_5xx_metric() {
-        use crate::utils::metrics::{metrics_test_lock_async, setup_metrics};
+        use crate::utils::metrics::{MetricsExport, metrics_test_lock_async, setup_metrics};
         use opentelemetry_sdk::Resource;
         use prometheus::{Encoder, Registry, TextEncoder};
         use tower_http::catch_panic::CatchPanicLayer;
 
         let _metrics_guard = metrics_test_lock_async().await;
         let registry = Registry::new();
-        let config = crate::config::TelemetryConfig {
-            environment: crate::config::TelemetryEnvironment::Development,
-            sampler_ratio: 1.0,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),

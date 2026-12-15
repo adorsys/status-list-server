@@ -6,17 +6,22 @@ This document describes the telemetry, tracing, and metrics architecture in `sta
 
 Where telemetry goes is set with the standard OpenTelemetry variables. The server's own settings only choose the log format and how many traces are kept.
 
-| Environment Variable           | Allowed Values                       | Default              | Description                                                                                                                        |
-| ------------------------------ | ------------------------------------ | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`  | URL (e.g. `http://otel-collector:4317`) | (none)            | The Collector that receives traces, logs and, in production, metrics over OTLP/gRPC. Without it, nothing is exported.              |
-| `OTEL_METRICS_EXPORTER`        | `otlp`, `prometheus`, `none`         | `otlp`               | Standard OpenTelemetry exporter list. Production pushes metrics over OTLP only while it names `otlp`; `/metrics` is always served. |
-| `OTEL_RESOURCE_ATTRIBUTES`     | `key=value` pairs, comma-separated   | (none)               | Standard OpenTelemetry resource attributes, such as `service.namespace`, added to traces, logs and pushed metrics.                 |
-| `OTEL_SERVICE_NAME`            | Any name                             | `status-list-server` | The service's name in the backends.                                                                                                |
-| `APP_ENV`                      | `development`, `production`          | `development`        | Core environment selector.                                                                                                         |
-| `APP_TELEMETRY__ENVIRONMENT`   | `development`, `production`          | (inherits `APP_ENV`) | `development` logs human-readable text. `production` logs JSON and also pushes metrics over OTLP.                                  |
-| `APP_TELEMETRY__SAMPLER_RATIO` | Float `0.0` – `1.0`                  | `1.0`                | Trace sampling ratio (`1.0` = 100% sampling).                                                                                      |
+| Environment Variable           | Allowed Values                          | Default              | Description                                                                                                                                              |
+| ------------------------------ | --------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`  | URL (e.g. `http://otel-collector:4317`) | (none)               | The Collector that receives traces, logs and, in production, metrics over OTLP/gRPC. Without it nothing is exported, even with per-signal endpoints set. |
+| `OTEL_METRICS_EXPORTER`        | `otlp`, `prometheus`, `none`            | `otlp`               | Production pushes metrics over OTLP only while it names `otlp`. Other names are ignored with a warning.                                                  |
+| `OTEL_RESOURCE_ATTRIBUTES`     | `key=value` pairs, comma-separated      | (none)               | Resource attributes, such as `service.namespace`, added to traces, logs and pushed metrics. A `service.name` here is replaced; set `OTEL_SERVICE_NAME`.  |
+| `OTEL_SERVICE_NAME`            | Any name                                | `status-list-server` | The service's name in the backends.                                                                                                                      |
+| `APP_SERVER__ENABLE_METRICS`   | `true`, `false`                         | `false`              | Serves `/metrics` for a Prometheus scrape. The chart and `.env.template` turn it on.                                                                     |
+| `APP_ENV`                      | `development`, `production`             | `development`        | Core environment selector.                                                                                                                               |
+| `APP_TELEMETRY__ENVIRONMENT`   | `development`, `production`             | (inherits `APP_ENV`) | `development` logs human-readable text. `production` logs JSON and is the only one that pushes metrics.                                                  |
+| `APP_TELEMETRY__SAMPLER_RATIO` | Float `0.0` – `1.0`                     | `1.0`                | Trace sampling ratio (`1.0` = 100% sampling).                                                                                                            |
 
 The exporters also read the other standard `OTEL_EXPORTER_OTLP_*` variables, such as headers, timeout and compression.
+
+The server speaks OTLP/gRPC only, so the endpoint names the Collector's gRPC port, usually `4317`,
+and `OTEL_EXPORTER_OTLP_PROTOCOL` is ignored. Headers often carry a token: in Kubernetes, set
+`OTEL_EXPORTER_OTLP_HEADERS` through `statuslist.secretEnv`, not `statuslist.env`.
 
 ## 2. Kubernetes
 
@@ -47,7 +52,9 @@ each series twice.
 
 When `statuslist.networkPolicy.enabled=true` is set:
 
-- **Egress** on the OTLP ports `4317` (gRPC) and `4318` (HTTP) is allowed only to the peers in `statuslist.networkPolicy.telemetryEgress`.
+- **Egress** on the OTLP/gRPC port `4317` is allowed only to the peers in
+  `statuslist.networkPolicy.telemetryEgress`. With `OTEL_EXPORTER_OTLP_ENDPOINT` set on another
+  port than `443` and that list empty, the render fails, since every export would be dropped.
 - The status-list-server pod does **not** receive inbound traffic on collector ports.
 
 ## 3. Local Development Workflow

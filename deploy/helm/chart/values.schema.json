@@ -630,7 +630,7 @@
             "telemetryEgress": {
               "type": "array",
               "title": "OpenTelemetry Collector egress destinations",
-              "description": "Peers reached on the OTLP ports 4317 and 4318: the Collector that OTEL_EXPORTER_OTLP_ENDPOINT names."
+              "description": "Peers reached on the OTLP/gRPC port 4317: the Collector that OTEL_EXPORTER_OTLP_ENDPOINT names."
             }
           }
         },

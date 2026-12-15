@@ -17,7 +17,10 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
-use crate::{config::TelemetryConfig, utils::metrics::setup_metrics};
+use crate::{
+    config::TelemetryConfig,
+    utils::metrics::{MetricsExport, setup_metrics, unsupported_metrics_exporters},
+};
 
 /// Flushes pending telemetry on drop; hold it until shutdown.
 pub struct TelemetryGuard {
@@ -70,16 +73,14 @@ pub fn make_http_request_span(request: &axum::http::Request<axum::body::Body>) -
     span
 }
 
-/// The Collector named by the standard `OTEL_EXPORTER_OTLP_ENDPOINT`. Without one,
-/// nothing is exported over OTLP; the exporters read the variable themselves.
-pub(crate) fn otlp_endpoint() -> Option<String> {
+/// Export over OTLP is on only when this is set; per-signal endpoints alone do not turn it on.
+fn otlp_endpoint() -> Option<String> {
     configured_endpoint(std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
 }
 
+/// Empty counts as unset, as it does for the exporters.
 fn configured_endpoint(value: Option<String>) -> Option<String> {
-    value
-        .map(|endpoint| endpoint.trim().to_string())
-        .filter(|endpoint| !endpoint.is_empty())
+    value.filter(|endpoint| !endpoint.is_empty())
 }
 
 pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(TelemetryGuard, Registry)> {
@@ -90,13 +91,18 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
 
     let resource = Resource::builder().with_service_name(service_name).build();
 
+    let endpoint = otlp_endpoint();
+    let metrics_exporters = std::env::var("OTEL_METRICS_EXPORTER").ok();
+    let metrics_export =
+        MetricsExport::choose(config, endpoint.is_some(), metrics_exporters.as_deref());
+
     // Always on, even with OTLP disabled.
     let prometheus_registry = Registry::new();
-    let meter_provider = setup_metrics(&prometheus_registry, config, resource.clone())?;
+    let meter_provider = setup_metrics(&prometheus_registry, metrics_export, resource.clone())?;
 
     let env_filter = build_env_filter();
 
-    let (tracer_provider, logger_provider) = if let Some(endpoint) = otlp_endpoint() {
+    let (tracer_provider, logger_provider) = if let Some(endpoint) = endpoint {
         let tracer_provider = build_otlp_tracer_provider(config, resource.clone())?;
         let logger_provider = build_otlp_logger_provider(resource)?;
 
@@ -151,7 +157,11 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
                 .try_init()?;
         }
 
-        tracing::info!(otlp_endpoint = %endpoint, "telemetry initialized with OTLP export");
+        tracing::info!(
+            otlp_endpoint = %endpoint,
+            ?metrics_export,
+            "telemetry initialized with OTLP export"
+        );
 
         (Some(tracer_provider), Some(logger_provider))
     } else {
@@ -180,10 +190,20 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
                 .try_init()?;
         }
 
-        tracing::info!("telemetry initialized: stdout logging only");
+        tracing::info!(
+            ?metrics_export,
+            "telemetry initialized: stdout logging only"
+        );
 
         (None, None)
     };
+
+    for exporter in unsupported_metrics_exporters(metrics_exporters.as_deref()) {
+        tracing::warn!(
+            exporter,
+            "OTEL_METRICS_EXPORTER names an exporter this server does not support; it is ignored"
+        );
+    }
 
     Ok((
         TelemetryGuard {
@@ -284,11 +304,11 @@ mod tests {
 
     #[test]
     fn otlp_export_needs_an_endpoint() {
-        for unset in [None, Some(String::new()), Some("  ".to_string())] {
+        for unset in [None, Some(String::new())] {
             assert_eq!(configured_endpoint(unset.clone()), None, "{unset:?}");
         }
         assert_eq!(
-            configured_endpoint(Some(" http://otel-collector:4317 ".to_string())).as_deref(),
+            configured_endpoint(Some("http://otel-collector:4317".to_string())).as_deref(),
             Some("http://otel-collector:4317")
         );
     }

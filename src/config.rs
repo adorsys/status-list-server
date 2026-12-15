@@ -647,12 +647,11 @@ where
         .collect())
 }
 
-/// Where telemetry goes is the standard `OTEL_*` variables' business, so a key
-/// naming an endpoint here is refused rather than ignored.
+/// Endpoints come from the standard `OTEL_*` variables, so a key naming one is refused.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TelemetryConfig {
-    /// Development logs text, production logs JSON and also pushes metrics over OTLP.
+    /// Development logs text; production logs JSON and may push metrics.
     pub environment: TelemetryEnvironment,
     #[serde(deserialize_with = "deserialize_sampler_ratio")]
     pub sampler_ratio: f64,

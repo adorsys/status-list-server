@@ -686,7 +686,7 @@ egress as follows:
 - **any destination** on TCP `443` and TCP/UDP `53` (DNS/HTTPS); this egress rule has no
   destination selector, so it is not limited to the pod selectors;
 - the peers in `statuslist.networkPolicy.telemetryEgress`, the Collector that
-  `OTEL_EXPORTER_OTLP_ENDPOINT` names, on `4317`/`4318`.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` names, on `4317`.
 
 Any other egress, e.g. a Vault/OpenBao server on a non-443 port, a different DB service name, an OTLP
 collector on a different port, or a `podSelector` that does not match the target labels, is

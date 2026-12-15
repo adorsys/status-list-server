@@ -2307,20 +2307,17 @@ mod tests {
 
     #[test]
     fn test_revalidation_metrics_outcome_labels() {
-        use crate::config::{TelemetryConfig, TelemetryEnvironment};
-        use crate::utils::metrics::{metrics_handler, metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{
+            MetricsExport, metrics_handler, metrics_test_lock, setup_metrics,
+        };
         use opentelemetry_sdk::Resource;
         use prometheus::Registry;
 
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            sampler_ratio: 1.0,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),

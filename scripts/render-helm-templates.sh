@@ -227,6 +227,12 @@ fi
 if ! grep -A1 'name: OTEL_METRICS_EXPORTER$' "$DATEV_DEPLOYMENT" | grep -q 'value: "prometheus"'; then
   echo "ERROR: Datev staging metrics must stay on the ServiceMonitor scrape"; exit 1
 fi
+if ! grep -A1 'name: APP_SERVER__ENABLE_METRICS$' "$DATEV_DEPLOYMENT" | grep -q 'value: "true"'; then
+  echo "ERROR: Datev staging must serve /metrics for the ServiceMonitor scrape"; exit 1
+fi
+if ! grep -qx 'kind: ServiceMonitor' "${RENDER_TEMP}/rendered/datev-staging/status-list-server/templates/servicemonitor.yaml" 2>/dev/null; then
+  echo "ERROR: Datev staging must render the ServiceMonitor that scrapes /metrics"; exit 1
+fi
 python3 - "${RENDER_TEMP}/rendered/datev-staging/status-list-server/templates/network-policy.yaml" <<'PY'
 import sys
 import yaml

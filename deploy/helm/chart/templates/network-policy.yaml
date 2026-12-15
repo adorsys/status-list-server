@@ -52,6 +52,12 @@ egressInternal shares the database port; 443 and 53 are open to 0.0.0.0/0. */}}
 {{- if and (eq $cacheBackend "redis") (empty $cacheEgress) }}
 {{- fail "statuslist.networkPolicy.cacheEgress must be set when NetworkPolicy is enabled with APP_CACHE__BACKEND=redis because this chart does not deploy Redis" }}
 {{- end }}
+{{- /* An endpoint on 443 already leaves through the open HTTPS egress. */ -}}
+{{- $otlpEndpoint := (get $env "OTEL_EXPORTER_OTLP_ENDPOINT" | default "" | toString | trim) -}}
+{{- $otlpOn443 := or (regexMatch ":443(/.*)?$" $otlpEndpoint) (regexMatch "^https://[^:/]+(/.*)?$" $otlpEndpoint) -}}
+{{- if and (ne $otlpEndpoint "") (not $otlpOn443) (empty .Values.statuslist.networkPolicy.telemetryEgress) }}
+{{- fail "statuslist.networkPolicy.telemetryEgress must name the Collector when NetworkPolicy is enabled with OTEL_EXPORTER_OTLP_ENDPOINT set: without it every export is dropped" }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -129,8 +135,6 @@ spec:
     {{- with .Values.statuslist.networkPolicy.telemetryEgress }}
     - ports:
         - port: 4317
-          protocol: TCP
-        - port: 4318
           protocol: TCP
       to:
         {{- toYaml . | nindent 8 }}

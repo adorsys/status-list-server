@@ -785,6 +785,46 @@ fn rendered_chart_rejects_redis_network_policy_without_cache_egress() {
 }
 
 #[test]
+fn rendered_chart_rejects_otlp_endpoint_network_policy_without_telemetry_egress() {
+    let Some(output) = render_helm_failure(&[
+        "--set",
+        "statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.monitoring.svc.cluster.local:4317",
+        "--set",
+        "statuslist.networkPolicy.enabled=true",
+    ]) else {
+        return;
+    };
+
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("statuslist.networkPolicy.telemetryEgress must name the Collector"),
+        "helm template should reject an OTLP endpoint the NetworkPolicy would block"
+    );
+}
+
+#[test]
+fn rendered_chart_allows_https_otlp_endpoint_without_telemetry_egress() {
+    for endpoint in [
+        "https://otlp.example.com",
+        "https://otlp.example.com:443/v1",
+    ] {
+        let Some(rendered) = render_helm(&[
+            "--set",
+            &format!("statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT={endpoint}"),
+            "--set",
+            "statuslist.networkPolicy.enabled=true",
+        ]) else {
+            return;
+        };
+
+        assert!(
+            !rendered.contains("port: 4317"),
+            "{endpoint} leaves through the HTTPS egress and needs no OTLP rule"
+        );
+    }
+}
+
+#[test]
 fn rendered_chart_resolves_empty_database_env_values_to_helper_defaults() {
     let Some(rendered) = helm_template_chart_defaults(&[
         "--set-string",

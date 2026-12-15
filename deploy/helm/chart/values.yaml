@@ -296,7 +296,7 @@ statuslist:
     databaseEgress: []
     # Port follows APP_CACHE__PORT, else 6380 with TLS or 6379.
     cacheEgress: []
-    # The Collector that OTEL_EXPORTER_OTLP_ENDPOINT names, on the OTLP ports 4317 and 4318.
+    # The Collector that OTEL_EXPORTER_OTLP_ENDPOINT names, on the OTLP/gRPC port 4317.
     telemetryEgress: []
   resources:
     requests:

@@ -543,17 +543,15 @@ mod tests {
 
     #[test]
     fn pruning_drops_idle_keys_from_the_key_gauge() {
-        use crate::config::{TelemetryConfig, TelemetryEnvironment};
-        use crate::utils::metrics::{metrics_handler, metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{
+            MetricsExport, metrics_handler, metrics_test_lock, setup_metrics,
+        };
 
         let _guard = metrics_test_lock();
         let registry = prometheus::Registry::new();
         let _provider = setup_metrics(
             &registry,
-            &TelemetryConfig {
-                environment: TelemetryEnvironment::Development,
-                sampler_ratio: 1.0,
-            },
+            MetricsExport::ScrapeOnly,
             opentelemetry_sdk::Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),

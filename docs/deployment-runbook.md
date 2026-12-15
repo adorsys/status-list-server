@@ -346,7 +346,11 @@ explains how the edge and server limits fit together.
   addresses in the same node subnets as Envoy. If Envoy forwards their XFF,
   the server can skip the appended pod address and accept a forged address.
   The ClientTrafficPolicy removes incoming XFF before Envoy appends the peer.
-- **Turning the NetworkPolicy on closes more than the edge.** It also closes the admin port and restricts egress: set `adminIngress` or `prometheusIngress` for Prometheus and the portal, `databaseEgress` for an external database, `cacheEgress` for Redis and `telemetryEgress` for the Collector that `OTEL_EXPORTER_OTLP_ENDPOINT` names.
+- **Turning the NetworkPolicy on closes more than the edge.** It also closes the
+  admin port and restricts egress: set `adminIngress` or `prometheusIngress` for
+  Prometheus and the portal, `databaseEgress` for an external database,
+  `cacheEgress` for Redis and `telemetryEgress` for the Collector that
+  `OTEL_EXPORTER_OTLP_ENDPOINT` names.
 - The overlay selects the Envoy pods of the reference `statuslist` Gateway in
   `envoy-gateway-system`, where Envoy Gateway runs proxies by default. Adjust
   its selectors for another Gateway or namespace.
