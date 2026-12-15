@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::domain::models::credential::{AggregationId, Credential, CredentialError, Issuer};
 use crate::domain::models::status_list::{
-    MIN_RETIRED_LIST_RETENTION_SECS, Status, StatusEntry, StatusList, StatusListError,
-    StatusListRecord, StatusListSnapshot, StatusListUriPage, validate_unique_indices,
+    Status, StatusEntry, StatusList, StatusListError, StatusListRecord, StatusListSnapshot,
+    StatusListUriPage, validate_unique_indices,
 };
 use crate::domain::ports::{
     AllocateStatusListIndices, CertificateProvider, CreateStatusList, CredentialRepo,
@@ -295,13 +295,10 @@ impl Service {
     ) -> Result<StatusListRecord, StatusListError> {
         match self.status_list_cache.get(list_id).await {
             Ok(Some(record)) => {
-                let deletion_eligible = record.retired_at.is_some_and(|retired_at| {
-                    let minimum_retention =
-                        i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap_or(i64::MAX);
-                    time::OffsetDateTime::now_utc().unix_timestamp()
-                        >= retired_at.saturating_add(minimum_retention)
-                });
-                if deletion_eligible && self.status_list_repo.is_deleted(list_id).await? {
+                // Retired records can remain cached while the database retention window elapses.
+                // Check existence for every retired cache hit so a later administrative deletion
+                // cannot leave stale content available until the cache TTL expires.
+                if record.retired_at.is_some() && self.status_list_repo.is_deleted(list_id).await? {
                     if let Err(error) = self.status_list_cache.invalidate(list_id).await {
                         tracing::warn!(
                             list_id,
