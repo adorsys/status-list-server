@@ -7,7 +7,7 @@ SLO dashboards, Prometheus recording/alerting rules, and runbooks for
 deploy/observability/
   README.md                     # overview, validation commands, and conventions
   LIVE_TESTING.md               # manual live-testing scenarios for the local stack
-  otel-collector.yaml           # Docker Compose collector config; Helm uses chart values
+  otel-collector.yaml           # Docker Compose collector config
   slo/thresholds.json            # single source of truth for SLO targets
   slo/lint-thresholds.mjs        # CI linter verifying target lockstep
   slo/README.md                  # SLI/SLO definitions + methodology
@@ -56,7 +56,7 @@ node deploy/observability/slo/lint-thresholds.mjs
 # standalone files. See `.github/workflows/helm-checks.yml` -> `prometheus-rules-validation`.
 
 # Server + observability stack (set GRAFANA_ADMIN_PASSWORD first)
-APP_TELEMETRY__ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose --profile observability up -d
 ```
 

@@ -96,8 +96,7 @@ fn helm_template_with_registry(
             "statuslist.env.APP_ADMIN_AUTH__AUDIENCES=https://statuslist.test.example/admin",
             "--set",
             "statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16",
-        ])
-        .args(["--set", "opentelemetry-collector.enabled=false"]);
+        ]);
     if registry_volume {
         command.args([
             "--set",
@@ -375,7 +374,6 @@ fn release_production_overlays_supply_the_management_audience() {
             "--set",
             "statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers",
         ])
-        .args(["--set", "opentelemetry-collector.enabled=false"])
         .output()
         .unwrap();
     assert!(
@@ -784,6 +782,46 @@ fn rendered_chart_rejects_redis_network_policy_without_cache_egress() {
             .contains("statuslist.networkPolicy.cacheEgress must be set"),
         "helm template should reject Redis cache NetworkPolicy without an explicit cache egress peer"
     );
+}
+
+#[test]
+fn rendered_chart_rejects_otlp_endpoint_network_policy_without_telemetry_egress() {
+    let Some(output) = render_helm_failure(&[
+        "--set",
+        "statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.monitoring.svc.cluster.local:4317",
+        "--set",
+        "statuslist.networkPolicy.enabled=true",
+    ]) else {
+        return;
+    };
+
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("statuslist.networkPolicy.telemetryEgress must name the Collector"),
+        "helm template should reject an OTLP endpoint the NetworkPolicy would block"
+    );
+}
+
+#[test]
+fn rendered_chart_allows_https_otlp_endpoint_without_telemetry_egress() {
+    for endpoint in [
+        "https://otlp.example.com",
+        "https://otlp.example.com:443/v1",
+    ] {
+        let Some(rendered) = render_helm(&[
+            "--set",
+            &format!("statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT={endpoint}"),
+            "--set",
+            "statuslist.networkPolicy.enabled=true",
+        ]) else {
+            return;
+        };
+
+        assert!(
+            !rendered.contains("port: 4317"),
+            "{endpoint} leaves through the HTTPS egress and needs no OTLP rule"
+        );
+    }
 }
 
 #[test]
