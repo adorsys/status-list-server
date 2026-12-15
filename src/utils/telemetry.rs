@@ -17,7 +17,10 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
-use crate::{config::TelemetryConfig, utils::metrics::setup_metrics};
+use crate::{
+    config::TelemetryConfig,
+    utils::metrics::{MetricsExport, setup_metrics, unsupported_metrics_exporters},
+};
 
 /// Flushes pending telemetry on drop; hold it until shutdown.
 pub struct TelemetryGuard {
@@ -70,6 +73,16 @@ pub fn make_http_request_span(request: &axum::http::Request<axum::body::Body>) -
     span
 }
 
+/// Export over OTLP is on only when this is set; per-signal endpoints alone do not turn it on.
+fn otlp_endpoint() -> Option<String> {
+    configured_endpoint(std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok())
+}
+
+/// Empty counts as unset, as it does for the exporters.
+fn configured_endpoint(value: Option<String>) -> Option<String> {
+    value.filter(|endpoint| !endpoint.is_empty())
+}
+
 pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(TelemetryGuard, Registry)> {
     opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
 
@@ -78,15 +91,20 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
 
     let resource = Resource::builder().with_service_name(service_name).build();
 
+    let endpoint = otlp_endpoint();
+    let metrics_exporters = std::env::var("OTEL_METRICS_EXPORTER").ok();
+    let metrics_export =
+        MetricsExport::choose(config, endpoint.is_some(), metrics_exporters.as_deref());
+
     // Always on, even with OTLP disabled.
     let prometheus_registry = Registry::new();
-    let meter_provider = setup_metrics(&prometheus_registry, config, resource.clone())?;
+    let meter_provider = setup_metrics(&prometheus_registry, metrics_export, resource.clone())?;
 
     let env_filter = build_env_filter();
 
-    let (tracer_provider, logger_provider) = if config.enabled {
+    let (tracer_provider, logger_provider) = if let Some(endpoint) = endpoint {
         let tracer_provider = build_otlp_tracer_provider(config, resource.clone())?;
-        let logger_provider = build_otlp_logger_provider(config, resource)?;
+        let logger_provider = build_otlp_logger_provider(resource)?;
 
         if config.environment.is_production() {
             let tracer = tracer_provider.tracer("status-list-server");
@@ -139,7 +157,11 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
                 .try_init()?;
         }
 
-        tracing::info!(otlp_endpoint = %config.otlp_endpoint, "telemetry initialized with OTLP export");
+        tracing::info!(
+            otlp_endpoint = %endpoint,
+            ?metrics_export,
+            "telemetry initialized with OTLP export"
+        );
 
         (Some(tracer_provider), Some(logger_provider))
     } else {
@@ -168,10 +190,20 @@ pub fn init_telemetry(config: &TelemetryConfig) -> color_eyre::Result<(Telemetry
                 .try_init()?;
         }
 
-        tracing::info!("telemetry initialized: stdout logging only");
+        tracing::info!(
+            ?metrics_export,
+            "telemetry initialized: stdout logging only"
+        );
 
         (None, None)
     };
+
+    for exporter in unsupported_metrics_exporters(metrics_exporters.as_deref()) {
+        tracing::warn!(
+            exporter,
+            "OTEL_METRICS_EXPORTER names an exporter this server does not support; it is ignored"
+        );
+    }
 
     Ok((
         TelemetryGuard {
@@ -187,13 +219,12 @@ fn build_otlp_tracer_provider(
     config: &TelemetryConfig,
     resource: Resource,
 ) -> color_eyre::Result<SdkTracerProvider> {
-    use opentelemetry_otlp::{SpanExporter, WithExportConfig};
+    use opentelemetry_otlp::SpanExporter;
 
     let sampler = Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(config.sampler_ratio)));
 
     let exporter = SpanExporter::builder()
         .with_tonic()
-        .with_endpoint(&config.otlp_endpoint)
         .build()
         .wrap_err("failed to build OTLP span exporter")?;
 
@@ -204,15 +235,11 @@ fn build_otlp_tracer_provider(
         .build())
 }
 
-fn build_otlp_logger_provider(
-    config: &TelemetryConfig,
-    resource: Resource,
-) -> color_eyre::Result<SdkLoggerProvider> {
-    use opentelemetry_otlp::{LogExporter, WithExportConfig};
+fn build_otlp_logger_provider(resource: Resource) -> color_eyre::Result<SdkLoggerProvider> {
+    use opentelemetry_otlp::LogExporter;
 
     let exporter = LogExporter::builder()
         .with_tonic()
-        .with_endpoint(&config.otlp_endpoint)
         .build()
         .wrap_err("failed to build OTLP log exporter")?;
 
@@ -243,9 +270,7 @@ mod tests {
         let _metrics_guard = crate::utils::metrics::metrics_test_lock();
         let config = TelemetryConfig {
             environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
             sampler_ratio: 1.0,
-            enabled: false,
         };
 
         let result = init_telemetry(&config);
@@ -265,17 +290,26 @@ mod tests {
         rt.block_on(async {
             let config = TelemetryConfig {
                 environment: TelemetryEnvironment::Production,
-                otlp_endpoint: "http://localhost:4317".to_string(),
                 sampler_ratio: 1.0,
-                enabled: true,
             };
 
             let resource = Resource::builder().with_service_name("test").build();
             let tracer_provider = build_otlp_tracer_provider(&config, resource.clone());
             assert!(tracer_provider.is_ok());
 
-            let logger_provider = build_otlp_logger_provider(&config, resource);
+            let logger_provider = build_otlp_logger_provider(resource);
             assert!(logger_provider.is_ok());
         });
+    }
+
+    #[test]
+    fn otlp_export_needs_an_endpoint() {
+        for unset in [None, Some(String::new())] {
+            assert_eq!(configured_endpoint(unset.clone()), None, "{unset:?}");
+        }
+        assert_eq!(
+            configured_endpoint(Some("http://otel-collector:4317".to_string())).as_deref(),
+            Some("http://otel-collector:4317")
+        );
     }
 }

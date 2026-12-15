@@ -46,20 +46,13 @@ pub(crate) fn authenticated_issuer(issuer: impl Into<String>) -> AuthenticatedIs
 
 /// Builds its own runtime, so call it from a plain `#[test]`.
 pub(crate) fn metrics_after(test: impl std::future::Future<Output = ()>) -> String {
-    use crate::config::{TelemetryConfig, TelemetryEnvironment};
-    use crate::utils::metrics::{metrics_handler, metrics_test_lock, setup_metrics};
+    use crate::utils::metrics::{MetricsExport, metrics_handler, metrics_test_lock, setup_metrics};
 
     let _guard = metrics_test_lock();
     let registry = prometheus::Registry::new();
-    let config = TelemetryConfig {
-        environment: TelemetryEnvironment::Development,
-        otlp_endpoint: "http://localhost:4317".to_string(),
-        sampler_ratio: 1.0,
-        enabled: false,
-    };
     let _meter_provider = setup_metrics(
         &registry,
-        &config,
+        MetricsExport::ScrapeOnly,
         opentelemetry_sdk::Resource::builder()
             .with_service_name("status-list-server-test")
             .build(),

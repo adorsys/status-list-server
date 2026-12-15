@@ -185,29 +185,4 @@ networkPolicy:
           kubernetes.io/metadata.name: ingress-nginx
   egressInternal: []
 
-opentelemetry-collector:
-  enabled: true
-  mode: deployment
-  resources:
-    requests:
-      memory: "256Mi"
-      cpu: "100m"
-    limits:
-      memory: "512Mi"
-      cpu: "200m"
-  config:
-    exporters:
-      otlp:
-        endpoint: "https://otel-collector.example.com:4317"
-        tls:
-          insecure: false
-    service:
-      pipelines:
-        traces:
-          receivers: [otlp]
-          exporters: [otlp]
-        metrics:
-          receivers: [otlp]
-          exporters: [otlp]
-
 # Rotation procedure and checks: deploy/helm/README.md, "File-Based Secret Mounts and Rotation".

@@ -95,6 +95,3 @@ externalSecret:
 
 secretStore:
   enabled: false
-
-opentelemetry-collector:
-  enabled: false

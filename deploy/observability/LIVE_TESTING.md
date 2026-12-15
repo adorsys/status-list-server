@@ -60,7 +60,7 @@ docker compose exec prometheus promtool check rules /etc/prometheus/rules/record
 Set `GRAFANA_ADMIN_PASSWORD` in your local `.env` or shell first.
 
 ```bash
-FEATURES=postgres,aws APP_TELEMETRY__ENABLED=true \
+FEATURES=postgres,aws OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 \
   docker compose -f docker-compose.yml -f compose/postgres.yml \
     --profile postgres --profile acme --profile aws \
     --profile observability up -d --build
@@ -106,7 +106,7 @@ defaults to `false` in `src/config.rs`). You must start it with:
 ```bash
 # from the repo root
 APP_SERVER__ENABLE_METRICS=true \
-APP_TELEMETRY__ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
 APP_TELEMETRY__ENVIRONMENT=development \
 APP_MANAGEMENT_AUTH__ISSUERS_FILE="$PWD/perf/scripts/issuer-registry.json" \
 APP_MANAGEMENT_AUTH__AUDIENCES=status-list-server-management \
@@ -235,7 +235,7 @@ app and do not regenerate these files while the simulation is running.
 ```bash
 # stop the current instance, then:
 APP_SERVER__ENABLE_METRICS=true \
-APP_TELEMETRY__ENABLED=true \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
 APP_TELEMETRY__ENVIRONMENT=development \
 APP_MANAGEMENT_AUTH__ISSUERS_FILE="$PWD/perf/scripts/issuer-registry.json" \
 APP_MANAGEMENT_AUTH__AUDIENCES=status-list-server-management \
