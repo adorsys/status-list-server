@@ -1110,7 +1110,6 @@ jobs:
 
       - name: Build Helm dependencies
         run: |
-          helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
           helm dependency build "$CHART_DIR"
 
       - name: Preflight Gateway API permissions

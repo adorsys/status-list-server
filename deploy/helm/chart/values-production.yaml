@@ -20,6 +20,8 @@ statuslist:
     APP_ADMIN_AUTH__AUDIENCES: "https://statuslist.eudi-adorsys.com/admin"
     APP_SERVER__ENABLE_METRICS: "true"
     APP_TELEMETRY__ENVIRONMENT: "production"
+    # The ServiceMonitor below scrapes /metrics; an OTLP push would store each series twice.
+    OTEL_METRICS_EXPORTER: "prometheus"
     RUST_LOG: "warn,status_list_server=info"
     # Keyed on the shared ingress pods until their CIDR is known, so their shared bucket is lifted.
     APP_RATE_LIMIT__CLIENT_IP_SOURCE: "connect_info"

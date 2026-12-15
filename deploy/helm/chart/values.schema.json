@@ -626,6 +626,11 @@
               "type": "array",
               "title": "Explicit Redis cache egress destinations",
               "description": "Required when NetworkPolicy is enabled with APP_CACHE__BACKEND=redis. The rule uses APP_CACHE__PORT, or 6379/6380 from APP_CACHE__TLS when the port is omitted. Use a dedicated Redis ACL user scoped to APP_CACHE__KEY_PREFIX."
+            },
+            "telemetryEgress": {
+              "type": "array",
+              "title": "OpenTelemetry Collector egress destinations",
+              "description": "Peers reached on the OTLP/gRPC port 4317: the Collector that OTEL_EXPORTER_OTLP_ENDPOINT names."
             }
           }
         },
@@ -1074,11 +1079,6 @@
           "tlsConfig": { "type": "object", "title": "SMTP TLS config" }
         }
       }
-    },
-    "opentelemetry-collector": {
-      "type": "object",
-      "title": "OpenTelemetry Collector",
-      "description": "OpenTelemetry Collector subchart configuration."
     }
   }
 }

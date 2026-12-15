@@ -647,15 +647,14 @@ where
         .collect())
 }
 
+/// Endpoints come from the standard `OTEL_*` variables, so a key naming one is refused.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TelemetryConfig {
-    /// Development logs to stdout, production exports over OTLP.
+    /// Development logs text; production logs JSON and may push metrics.
     pub environment: TelemetryEnvironment,
-    /// OTLP gRPC endpoint, only used in production.
-    pub otlp_endpoint: String,
     #[serde(deserialize_with = "deserialize_sampler_ratio")]
     pub sampler_ratio: f64,
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2108,9 +2107,7 @@ fn base_builder() -> Result<ConfigBuilder<DefaultState>, ConfigError> {
         .set_default("limits.max_lists_per_issuer", 1_000)?
         .set_default("limits.list_quota_transition", false)?
         .set_default("telemetry.environment", telemetry_environment)?
-        .set_default("telemetry.otlp_endpoint", "http://localhost:4317")?
         .set_default("telemetry.sampler_ratio", 1.0)?
-        .set_default("telemetry.enabled", true)?
         .set_default("watcher.poll_interval_secs", 30u64)?;
     Ok(builder)
 }
@@ -4269,5 +4266,19 @@ mod tests {
             ("database.backend", "memory"),
         ])
         .expect("development may use the in-memory backend");
+    }
+
+    #[test]
+    fn telemetry_endpoint_keys_are_rejected() {
+        for key in ["telemetry.otlp_endpoint", "telemetry.enabled"] {
+            let error = Config::load_from_overrides(&[
+                ("telemetry.environment", "development"),
+                ("database.backend", "memory"),
+                (key, "true"),
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("unknown field"), "{key}: {error}");
+        }
     }
 }

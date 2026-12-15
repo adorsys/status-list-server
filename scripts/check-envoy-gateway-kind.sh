@@ -267,7 +267,6 @@ until_equals False kubectl --namespace unrelated get httproute/rejected-portal-r
   -o 'jsonpath={.status.parents[0].conditions[?(@.type=="Accepted")].status}'
 
 if ! ls deploy/helm/chart/charts/*.tgz >/dev/null 2>&1; then
-  helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null
   helm dependency build deploy/helm/chart >/dev/null
 fi
 helm install "$RELEASE" deploy/helm/chart --namespace "$NAMESPACE" \

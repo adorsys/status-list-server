@@ -3,7 +3,7 @@ use opentelemetry::{
     KeyValue, global,
     metrics::{Counter, Gauge, MeterProvider as _},
 };
-use opentelemetry_otlp::{MetricExporter, WithExportConfig};
+use opentelemetry_otlp::MetricExporter;
 use opentelemetry_prometheus::exporter;
 use opentelemetry_sdk::{
     Resource,
@@ -305,10 +305,60 @@ fn register_issuer_usage_observers(provider: &SdkMeterProvider) {
     }
 }
 
-/// Run before any instrument is created; production also pushes over OTLP.
+/// Exporters `OTEL_METRICS_EXPORTER` may name here; `prometheus` is the scrape.
+const SUPPORTED_METRICS_EXPORTERS: [&str; 3] = ["otlp", "prometheus", "none"];
+
+/// The scrape registry is always filled; this decides whether metrics are also pushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MetricsExport {
+    ScrapeOnly,
+    ScrapeAndPush,
+}
+
+impl MetricsExport {
+    /// Only production pushes, and only to a named Collector.
+    pub(crate) fn choose(
+        config: &TelemetryConfig,
+        has_endpoint: bool,
+        exporters: Option<&str>,
+    ) -> Self {
+        if config.environment.is_production() && has_endpoint && otlp_metrics_requested(exporters) {
+            Self::ScrapeAndPush
+        } else {
+            Self::ScrapeOnly
+        }
+    }
+}
+
+/// `OTEL_METRICS_EXPORTER` defaults to `otlp`.
+fn otlp_metrics_requested(exporters: Option<&str>) -> bool {
+    match exporters.map(str::trim) {
+        None | Some("") => true,
+        Some(exporters) => exporters
+            .split(',')
+            .any(|exporter| exporter.trim().eq_ignore_ascii_case("otlp")),
+    }
+}
+
+/// Worth a warning: a misspelt `otlp` turns the push off.
+pub(crate) fn unsupported_metrics_exporters(exporters: Option<&str>) -> Vec<&str> {
+    exporters
+        .into_iter()
+        .flat_map(|exporters| exporters.split(','))
+        .map(str::trim)
+        .filter(|exporter| {
+            !exporter.is_empty()
+                && !SUPPORTED_METRICS_EXPORTERS
+                    .iter()
+                    .any(|supported| supported.eq_ignore_ascii_case(exporter))
+        })
+        .collect()
+}
+
+/// Run before any instrument is created.
 pub(crate) fn setup_metrics(
     registry: &Registry,
-    config: &TelemetryConfig,
+    export: MetricsExport,
     resource: Resource,
 ) -> Result<SdkMeterProvider> {
     let prometheus_exporter = exporter()
@@ -320,10 +370,9 @@ pub(crate) fn setup_metrics(
         .with_resource(resource)
         .with_reader(prometheus_exporter);
 
-    if config.enabled && config.environment.is_production() {
+    if export == MetricsExport::ScrapeAndPush {
         let otlp_exporter = MetricExporter::builder()
             .with_tonic()
-            .with_endpoint(&config.otlp_endpoint)
             .build()
             .wrap_err("Failed to build OTLP metric exporter")?;
         builder = builder.with_reader(PeriodicReader::builder(otlp_exporter).build());
@@ -497,16 +546,10 @@ mod tests {
     fn setup_metrics_registers_process_metric_families() {
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
 
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -568,19 +611,78 @@ mod tests {
     }
 
     #[test]
+    fn otlp_metric_export_follows_otel_metrics_exporter() {
+        for (value, expected) in [
+            (None, true),
+            (Some(""), true),
+            (Some("otlp"), true),
+            (Some(" prometheus , OTLP "), true),
+            (Some("prometheus"), false),
+            (Some("none"), false),
+            (Some("none,otlp"), true),
+            (Some("console"), false),
+        ] {
+            assert_eq!(
+                otlp_metrics_requested(value),
+                expected,
+                "OTEL_METRICS_EXPORTER={value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_production_with_an_endpoint_pushes_metrics() {
+        let config = |environment| TelemetryConfig {
+            environment,
+            sampler_ratio: 1.0,
+        };
+        let production = config(TelemetryEnvironment::Production);
+        let development = config(TelemetryEnvironment::Development);
+        for (config, has_endpoint, exporters, expected) in [
+            (&production, true, None, MetricsExport::ScrapeAndPush),
+            (
+                &production,
+                true,
+                Some("prometheus"),
+                MetricsExport::ScrapeOnly,
+            ),
+            (&production, false, None, MetricsExport::ScrapeOnly),
+            (&development, true, None, MetricsExport::ScrapeOnly),
+        ] {
+            assert_eq!(
+                MetricsExport::choose(config, has_endpoint, exporters),
+                expected,
+                "{:?} endpoint={has_endpoint} OTEL_METRICS_EXPORTER={exporters:?}",
+                config.environment
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_metrics_exporters_are_reported() {
+        for (value, expected) in [
+            (None, vec![]),
+            (Some(""), vec![]),
+            (Some(" OTLP , prometheus,none"), vec![]),
+            (Some("otpl"), vec!["otpl"]),
+            (Some("prometheus, console"), vec!["console"]),
+        ] {
+            assert_eq!(
+                unsupported_metrics_exporters(value),
+                expected,
+                "OTEL_METRICS_EXPORTER={value:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rotation_metrics_are_exported_with_target_and_outcome_labels() {
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
 
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -608,15 +710,9 @@ mod tests {
 
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
         let _provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -674,15 +770,9 @@ mod tests {
     fn list_quota_enforced_is_exported() {
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
@@ -712,17 +802,11 @@ mod tests {
         };
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
         // One provider for both scrapes: series a previous collection
         // exported must disappear, not merely be absent from a fresh provider.
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
