@@ -308,7 +308,7 @@ fn register_issuer_usage_observers(provider: &SdkMeterProvider) {
 /// Exporters `OTEL_METRICS_EXPORTER` may name here; `prometheus` is the scrape.
 const SUPPORTED_METRICS_EXPORTERS: [&str; 3] = ["otlp", "prometheus", "none"];
 
-/// `/metrics` is always served; this decides whether metrics are also pushed.
+/// The scrape registry is always filled; this decides whether metrics are also pushed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MetricsExport {
     ScrapeOnly,
