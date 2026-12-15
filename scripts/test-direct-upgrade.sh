@@ -111,6 +111,7 @@ kubectl rollout status "deployment/$deployment" -n "$namespace" --timeout 2m
 
 quota_present=$(psql_in_cluster "SELECT to_regclass('public.list_quota') IS NOT NULL")
 issuers_present=$(psql_in_cluster "SELECT to_regclass('public.issuers') IS NOT NULL")
+key_id_present=$(psql_in_cluster "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'credentials' AND column_name = 'key_id')")
 if [[ "$issuers_present" == t ]]; then
   psql_in_cluster "INSERT INTO issuers (issuer, aggregation_id) VALUES ('upgrade-fixture', '11111111-1111-4111-8111-111111111111')"
   psql_in_cluster "INSERT INTO issuers (issuer, aggregation_id) SELECT 'upgrade-load-' || n, ('11111111-1111-4111-8111-' || lpad(n::text, 12, '0'))::uuid FROM generate_series(1, 3) AS n"
@@ -296,10 +297,12 @@ fi
   exit 1
 }
 assert_exported_aggregation_ids
-[[ $(psql_in_cluster "SELECT COUNT(*) = 1 AND COUNT(*) FILTER (WHERE key_id IS NOT NULL AND key_id <> '') = 1 FROM credentials WHERE issuer = 'upgrade-load-1'") == t ]] || {
-  echo "::error::The missing legacy key ID was not generated."
-  exit 1
-}
+if [[ "$key_id_present" == f ]]; then
+  [[ $(psql_in_cluster "SELECT COUNT(*) = 1 AND COUNT(*) FILTER (WHERE key_id IS NOT NULL AND key_id <> '') = 1 FROM credentials WHERE issuer = 'upgrade-load-1'") == t ]] || {
+    echo "::error::The missing legacy key ID was not generated."
+    exit 1
+  }
+fi
 if [[ "$quota_present" == f ]]; then
   [[ $(psql_in_cluster "SELECT list_count FROM issuers WHERE issuer = 'upgrade-fixture'") == 1 ]] || {
     echo "::error::The upgraded issuer's list count was not backfilled."

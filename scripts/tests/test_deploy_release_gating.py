@@ -344,6 +344,10 @@ class DeployReleaseGatingTest(unittest.TestCase):
         root = _WORKFLOW.parents[2]
         values = yaml.safe_load((root / "scripts/direct-upgrade-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(values["statuslist"]["env"]["APP_ENV"], "production")
+        self.assertEqual(
+            values["statuslist"]["env"]["APP_SERVER__PUBLIC_BASE_URL"],
+            "https://upgrade.example.invalid/api/v1",
+        )
         self.assertTrue(values["postgres"]["persistence"]["enabled"])
         self.assertFalse(values["statuslist"]["fallbackSecret"]["generatedCertificate"]["enabled"])
         self.assertTrue((root / "test_data/certs/dev.key").read_text(encoding="utf-8").startswith("-----BEGIN PRIVATE KEY-----"))
@@ -357,6 +361,7 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertIn("/spec/strategy", script)
         candidate = yaml.safe_load((root / "scripts/direct-upgrade-candidate-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(candidate["statuslist"]["env"]["APP_SERVER__PROFILE"], "hosted")
+        self.assertNotIn("APP_SERVER__PUBLIC_BASE_URL", candidate["statuslist"]["env"])
         self.assertTrue(str(candidate["statuslist"]["env"]["APP_ADMIN_AUTH__AUDIENCES"]).strip())
         deployment = yaml.safe_load((root / "scripts/direct-upgrade-deployment-candidate-values.yaml").read_text(encoding="utf-8"))
         self.assertEqual(deployment["statuslist"]["env"]["APP_SERVER__PROFILE"], "private")
@@ -365,6 +370,8 @@ class DeployReleaseGatingTest(unittest.TestCase):
         self.assertNotIn("image", values["postgres"])
         self.assertIn("/api/v1/status-lists/upgrade-fixture-list", script)
         self.assertIn(".restartCount", script)
+        self.assertLess(script.index("key_id_present=$(psql_in_cluster"), script.index("INSERT INTO credentials"))
+        self.assertIn('if [[ "$key_id_present" == f ]]; then', script)
 
     def test_final_release_preflights_its_own_baseline_after_promotion(self) -> None:
         job = self.jobs["final-baseline-preflight"]

@@ -35,6 +35,7 @@ statuslist:
         APP_SERVER__CERT__STORE__SIGNING_KEY_PATH: statuslist.key
   env:
     APP_ENV: production
+    APP_SERVER__PUBLIC_BASE_URL: https://upgrade.example.invalid/api/v1
     APP_TELEMETRY__ENVIRONMENT: production
     APP_MANAGEMENT_AUTH__AUDIENCES: https://upgrade.example.invalid/api/v1
     APP_RATE_LIMIT__CLIENT_IP_SOURCE: connect_info
