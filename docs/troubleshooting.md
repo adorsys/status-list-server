@@ -867,6 +867,13 @@ from a file or standard input. Duplicate IDs in one batch are processed once. Ke
 commands print each changed list ID, its issuer, and that issuer's resulting active count; delete
 prints each deleted ID.
 
+The delete command uses `snapshot_retention_secs` from the process configuration. Run it in a
+server pod as shown above, or provide the deployment's exact
+`APP_STATUS_LIST__SNAPSHOT_RETENTION_SECS` value when running it elsewhere. A local default can be
+shorter than the deployment's historical-read window and allow deletion too early.
+
+### Status-list retirement and deletion
+
 The issuer must confirm that no live Referenced Token points to a list before the operator
 retires it. The server cannot verify token expiry. Retirement keeps the list URI and retained
 `?time=` snapshots readable; `snapshot_retention_secs` continues to prune old snapshots.

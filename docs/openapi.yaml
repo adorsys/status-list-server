@@ -2336,8 +2336,8 @@ components:
 
         `status_list_already_exists` — a list with this `list_id` is already
         published, or the ID is permanently reserved because its list was
-        deleted. **Retrying will never succeed**; choose a different `list_id`
-        or update the existing list instead. When the caller owns the stored
+        deleted. **Retrying will never succeed**; choose a different `list_id`;
+        if the list still exists, update it instead. When the caller owns the stored
         list, a `Location` header carries its canonical URI (the same `sub` the
         list already uses), so a racing publisher can adopt its own list
         without exposing another issuer's URI.

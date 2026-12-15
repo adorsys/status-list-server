@@ -195,18 +195,9 @@ helm install eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" 
   --namespace envoy-gateway-system --create-namespace \
   -f deploy/helm/envoy-gateway.yaml --set config.envoyGateway.rateLimit=null --wait --timeout 5m
 
-(cd "$WORK" && {
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
-    -subj "/CN=statuslist-kind-test-ca" \
-    -addext "basicConstraints=critical,CA:TRUE" \
-    -addext "keyUsage=critical,keyCertSign,cRLSign" \
-    -keyout ca.key -out ca.crt 2>/dev/null
-  openssl req -newkey rsa:2048 -nodes -subj "/CN=$HOST" \
-    -addext "subjectAltName=DNS:$HOST,DNS:portal.kind.test" \
-    -keyout tls.key -out tls.csr 2>/dev/null
-  openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
-    -days 1 -copy_extensions copy -out tls.crt 2>/dev/null
-})
+(cd "$WORK" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -subj "/CN=$HOST" -addext "subjectAltName=DNS:$HOST,DNS:portal.kind.test" \
+  -keyout tls.key -out tls.crt 2>/dev/null)
 kubectl --namespace envoy-gateway-system create secret tls statuslist-tls \
   --cert "$WORK/tls.crt" --key "$WORK/tls.key"
 kubectl create namespace "$NAMESPACE"
@@ -309,7 +300,7 @@ done
 kubectl wait pod/client-a pod/client-b pod/client-c pod/client-d --for condition=Ready --timeout 120s >/dev/null
 ENVOY_IP=$(kubectl --namespace envoy-gateway-system get service \
   --selector gateway.envoyproxy.io/owning-gateway-name=statuslist -o 'jsonpath={.items[0].spec.clusterIP}')
-kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/ca.crt"
+kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/tls.crt"
 portal_body=$(kubectl exec client-c -- curl -fsS --cacert /tmp/gateway-ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/)
 portal_headers=$(kubectl exec client-c -- curl -fsSI --cacert /tmp/gateway-ca.crt \

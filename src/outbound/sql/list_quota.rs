@@ -19,8 +19,6 @@ use crate::domain::models::tier::{IssuerTier, Tiers};
 use crate::utils::metrics::record_list_quota_enforced;
 
 pub(crate) const ROW_ID: i32 = 1;
-pub const MIN_RETIRED_RETENTION_SECS: i64 = MIN_RETIRED_LIST_RETENTION_SECS as i64;
-
 /// Issuers named per reason in a refusal.
 const NAMED_ISSUERS: usize = 20;
 
@@ -56,6 +54,10 @@ pub enum ListQuotaError {
     AlreadyRetired(String),
     #[error("status list {0} is not retired")]
     NotRetired(String),
+    #[error(
+        "status list {0} has a deletion tombstone; investigate ID reuse using the query in docs/deployment-runbook.md#checking-for-list-ids-reused-after-a-rollback"
+    )]
+    AlreadyDeleted(String),
     #[error(
         "status list {list_id} was retired at {retired_at}; deletion is allowed after {eligible_at}",
         retired_at = format_unix_timestamp(*.retired_at),
@@ -95,8 +97,10 @@ pub async fn delete_retired(
         let retired_at = row
             .retired_at
             .ok_or_else(|| ListQuotaError::NotRetired(list_id.clone()))?;
+        let minimum_retention_secs =
+            i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap_or(i64::MAX);
         let retention_secs = std::cmp::max(
-            MIN_RETIRED_RETENTION_SECS,
+            minimum_retention_secs,
             i64::try_from(snapshot_retention_secs).unwrap_or(i64::MAX),
         );
         let eligible_at = retired_at.saturating_add(retention_secs);
@@ -119,12 +123,15 @@ pub async fn delete_retired(
             .exec(&txn)
             .await?;
         if tombstone.rows_affected == 0 {
-            if status_list_id_registry::Entity::find_by_id(&list_id)
+            if let Some(registry_row) = status_list_id_registry::Entity::find_by_id(&list_id)
                 .one(&txn)
                 .await?
-                .is_some()
             {
-                return Err(ListQuotaError::ListNotFound(list_id));
+                return Err(if registry_row.deleted_at.is_some() {
+                    ListQuotaError::AlreadyDeleted(list_id)
+                } else {
+                    ListQuotaError::ListNotFound(list_id)
+                });
             }
             status_list_id_registry::Entity::insert(status_list_id_registry::ActiveModel {
                 list_id: Set(list_id.clone()),

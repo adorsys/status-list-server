@@ -370,14 +370,19 @@ pub async fn run_list_quota_command(
     confirm_no_live_tokens: bool,
 ) -> EyeResult<String> {
     let parsed_action = ListQuotaAction::try_from(action)?;
-    let ids = list_ids;
     let needs_ids = matches!(
         parsed_action,
         ListQuotaAction::Retire | ListQuotaAction::Unretire | ListQuotaAction::Delete
     );
-    if needs_ids != !ids.is_empty()
-        || (confirm_no_live_tokens != (parsed_action == ListQuotaAction::Delete))
-    {
+    if needs_ids != !list_ids.is_empty() {
+        return Err(color_eyre::eyre::eyre!("{LIST_QUOTA_USAGE}"));
+    }
+    if parsed_action == ListQuotaAction::Delete && !confirm_no_live_tokens {
+        return Err(color_eyre::eyre::eyre!(
+            "delete requires --confirm-no-live-tokens, confirming the issuer checked that no live token points to any selected list"
+        ));
+    }
+    if parsed_action != ListQuotaAction::Delete && confirm_no_live_tokens {
         return Err(color_eyre::eyre::eyre!("{LIST_QUOTA_USAGE}"));
     }
     if config.database.backend == DatabaseBackend::Memory {
@@ -429,7 +434,7 @@ pub async fn run_list_quota_command(
                 HashMap::new()
             };
             let changes =
-                list_quota::set_retired(&db, ids, retired, &tiers, &registry_tiers).await?;
+                list_quota::set_retired(&db, list_ids, retired, &tiers, &registry_tiers).await?;
             let mut output = format!("{action}d {} status list(s)", changes.len());
             for change in changes {
                 output.push_str(&format!(
@@ -442,7 +447,7 @@ pub async fn run_list_quota_command(
         ListQuotaAction::Delete => {
             let deleted = list_quota::delete_retired(
                 &db,
-                ids,
+                list_ids,
                 time::OffsetDateTime::now_utc().unix_timestamp(),
                 config.status_list.snapshot_retention_secs,
             )
@@ -2484,7 +2489,16 @@ mod general_tests {
                 run_list_quota_command(&config, "delete", std::slice::from_ref(&list_id), false)
                     .await
                     .unwrap_err();
-            assert!(missing_confirmation.to_string().contains("usage:"));
+            assert!(
+                missing_confirmation
+                    .to_string()
+                    .contains("--confirm-no-live-tokens")
+            );
+            assert!(
+                missing_confirmation
+                    .to_string()
+                    .contains("issuer checked that no live token points")
+            );
             let confirmation_on_retire =
                 run_list_quota_command(&config, "retire", std::slice::from_ref(&list_id), true)
                     .await
