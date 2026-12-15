@@ -2402,7 +2402,7 @@ mod general_tests {
 
     #[tokio::test]
     async fn build_state_succeeds_under_default_config() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let startable = Startable::new().await;
         let config = startable.config(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -2725,7 +2725,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn list_quota_retire_reports_each_changed_list() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let config = startable.config(&[
@@ -2755,7 +2755,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn registry_aggregation_mapping_is_immutable_after_restart() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let registry_path = dir.join("issuers.yaml");
@@ -2786,7 +2786,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn private_profile_rejects_a_static_key_revoked_before_registry_restore() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let registry_path = dir.join("issuers.yaml");
@@ -2841,7 +2841,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn live_reload_rejects_restored_static_key_after_revocation() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let registry_path = dir.join("issuers.yaml");
@@ -2922,7 +2922,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn rejected_registry_does_not_record_static_revocations() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let registry_path = dir.join("issuers.yaml");
@@ -2965,7 +2965,7 @@ mod general_tests {
         /// aggregation can outgrow one page.
         #[tokio::test]
         async fn in_quota_transition_with_an_issuer_over_the_cap() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let deployment = [
@@ -3000,7 +3000,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn only_from_an_issuer_with_more_lists_than_one_page() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let config = startable.config(&[
@@ -3044,7 +3044,7 @@ mod general_tests {
     #[cfg(all(feature = "redis", not(feature = "acme")))]
     #[tokio::test]
     async fn build_state_with_redis_cache_starts_when_redis_is_unreachable() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -3074,7 +3074,7 @@ mod general_tests {
     #[cfg(all(not(feature = "redis"), not(feature = "acme")))]
     #[tokio::test]
     async fn build_state_rejects_redis_cache_without_redis_feature() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -3106,7 +3106,7 @@ mod general_tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn build_state_uses_disabled_cache_when_ttl_is_zero() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let certified_key = status_signing_certified_key();
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -3139,7 +3139,7 @@ mod general_tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn build_state_succeeds_with_filesystem_cert_and_key() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let (cert_pem, key_pem) = {
             let certified_key = status_signing_certified_key();
@@ -3182,7 +3182,7 @@ mod general_tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn build_state_rejects_inline_certificate_without_default_eku() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let certified_key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
             .expect("generate test cert and key");
         let config = AppConfig::load_from_overrides(&[
@@ -3212,7 +3212,7 @@ mod general_tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn build_state_fails_when_missing_certificate_material() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -3233,7 +3233,7 @@ mod general_tests {
     #[cfg(not(feature = "acme"))]
     #[tokio::test]
     async fn build_state_fails_when_mixing_filesystem_and_inline_material() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let config = AppConfig::load_from_overrides(&[
             ("APP_DATABASE__BACKEND", "memory"),
@@ -3256,7 +3256,7 @@ mod general_tests {
     #[cfg(feature = "postgres")]
     #[tokio::test]
     async fn db_connect_error_redacts_sentinel_password() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let sentinel = "SENTINEL_PASSWORD_SHOULD_NOT_LEAK";
         let config = AppConfig::load_from_overrides(&[
