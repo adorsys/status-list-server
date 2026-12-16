@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use crate::domain::models::credential::{AggregationId, Credential, CredentialError, Issuer};
 use crate::domain::models::status_list::{
-    Status, StatusEntry, StatusList, StatusListError, StatusListRecord, StatusListSnapshot,
-    StatusListUriPage, validate_unique_indices,
+    MIN_RETIRED_LIST_RETENTION_SECS, Status, StatusEntry, StatusList, StatusListError,
+    StatusListRecord, StatusListSnapshot, StatusListUriPage, validate_unique_indices,
 };
 use crate::domain::ports::{
     AllocateStatusListIndices, CertificateProvider, CreateStatusList, CredentialRepo,
@@ -294,7 +294,28 @@ impl Service {
         list_id: &str,
     ) -> Result<StatusListRecord, StatusListError> {
         match self.status_list_cache.get(list_id).await {
-            Ok(Some(record)) => return Ok(record),
+            Ok(Some(record)) => {
+                // Deletion needs retired_at + MIN_RETIRED_LIST_RETENTION_SECS to have passed, and a
+                // cached retired_at is never later than the stored one (re-retiring only moves it
+                // forward), so a list cannot be deleted before this check starts looking it up.
+                let deletion_eligible = record.retired_at.is_some_and(|retired_at| {
+                    let minimum_retention =
+                        i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap_or(i64::MAX);
+                    time::OffsetDateTime::now_utc().unix_timestamp()
+                        >= retired_at.saturating_add(minimum_retention)
+                });
+                if deletion_eligible && self.status_list_repo.is_deleted(list_id).await? {
+                    if let Err(error) = self.status_list_cache.invalidate(list_id).await {
+                        tracing::warn!(
+                            list_id,
+                            error = ?error,
+                            "deleted status-list cache entry could not be invalidated"
+                        );
+                    }
+                    return Err(StatusListError::NotFound);
+                }
+                return Ok(record);
+            }
             Ok(None) => {}
             Err(e) => tracing::warn!("Cache get failed for list {list_id}: {e}"),
         }
