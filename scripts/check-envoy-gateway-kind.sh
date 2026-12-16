@@ -299,7 +299,10 @@ done
 kubectl wait pod/client-a pod/client-b pod/client-c pod/client-d --for condition=Ready --timeout 120s >/dev/null
 ENVOY_IP=$(kubectl --namespace envoy-gateway-system get service \
   --selector gateway.envoyproxy.io/owning-gateway-name=statuslist -o 'jsonpath={.items[0].spec.clusterIP}')
-kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/tls.crt"
+# Pass the CA as an argument: streaming it over `kubectl exec -i` stdin can close
+# before the data reaches the pod, leaving an empty file (curl exit 77).
+kubectl exec client-c -- sh -c 'printf "%s\n" "$1" > /tmp/gateway-ca.crt &&
+  grep -q "END CERTIFICATE" /tmp/gateway-ca.crt' sh "$(cat "$WORK/tls.crt")"
 portal_body=$(kubectl exec client-c -- curl -fsS --cacert /tmp/gateway-ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/)
 portal_headers=$(kubectl exec client-c -- curl -fsSI --cacert /tmp/gateway-ca.crt \
