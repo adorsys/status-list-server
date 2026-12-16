@@ -268,6 +268,9 @@ pub trait StatusListRepo: Send + Sync + 'static {
     /// Retrieve a status list record by list identifier.
     async fn find(&self, list_id: &str) -> Result<Option<StatusListRecord>, StatusListError>;
 
+    /// Check the durable deletion marker even when the list record is cached.
+    async fn is_deleted(&self, list_id: &str) -> Result<bool, StatusListError>;
+
     /// Atomic: the list and its first snapshot land together or not at all.
     async fn create(&self, command: CreateStatusList) -> Result<(), StatusListError>;
 
