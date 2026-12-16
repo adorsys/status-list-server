@@ -293,18 +293,38 @@ for route in "$NAME-route" "$NAME-management-route"; do
     -o 'jsonpath={.status.ancestors[0].conditions[?(@.type=="Accepted")].status}'
 done
 
-for client in client-a client-b client-c client-d; do
+kubectl create configmap gateway-ca --from-file=ca.crt="$WORK/tls.crt" >/dev/null
+for client in client-a client-b client-d; do
   kubectl run "$client" --image "$CURL_IMAGE" --restart Never --command -- sleep 3600 >/dev/null
 done
+kubectl apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client-c
+spec:
+  restartPolicy: Never
+  containers:
+    - name: client-c
+      image: $CURL_IMAGE
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: gateway-ca
+          mountPath: /etc/gateway-ca
+          readOnly: true
+  volumes:
+    - name: gateway-ca
+      configMap:
+        name: gateway-ca
+YAML
 kubectl wait pod/client-a pod/client-b pod/client-c pod/client-d --for condition=Ready --timeout 120s >/dev/null
 ENVOY_IP=$(kubectl --namespace envoy-gateway-system get service \
   --selector gateway.envoyproxy.io/owning-gateway-name=statuslist -o 'jsonpath={.items[0].spec.clusterIP}')
-kubectl exec -i client-c -- sh -c 'cat > /tmp/gateway-ca.crt' <"$WORK/tls.crt"
-portal_body=$(kubectl exec client-c -- curl -fsS --cacert /tmp/gateway-ca.crt \
+portal_body=$(kubectl exec client-c -- curl -fsS --cacert /etc/gateway-ca/ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/)
-portal_headers=$(kubectl exec client-c -- curl -fsSI --cacert /tmp/gateway-ca.crt \
+portal_headers=$(kubectl exec client-c -- curl -fsSI --cacert /etc/gateway-ca/ca.crt \
   --resolve "portal.kind.test:443:$ENVOY_IP" https://portal.kind.test/ | tr -d '\r')
-server_headers=$(kubectl exec client-c -- curl -fsS -D - -o /dev/null --cacert /tmp/gateway-ca.crt \
+server_headers=$(kubectl exec client-c -- curl -fsS -D - -o /dev/null --cacert /etc/gateway-ca/ca.crt \
   --resolve "$HOST:443:$ENVOY_IP" "https://$HOST/" | tr -d '\r')
 if [[ "$portal_body" == *"Welcome to nginx!"* ]] &&
   printf '%s\n' "$portal_headers" | grep -qi '^strict-transport-security: max-age=15724800; includeSubDomains$' &&
