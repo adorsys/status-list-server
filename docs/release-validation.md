@@ -5,9 +5,15 @@ and to validate the hotfix path. The branch flow, merge methods, version
 rules, and hotfix procedure are in [Contributing](../CONTRIBUTING.md#release-and-versioning).
 The [deployment runbook](deployment-runbook.md#existing-eks-release-with-file-backed-signing)
 covers the EKS prerequisites, verification, and migration-aware rollback.
-Record links and non-secret identifiers in the release's tracking issue or
-release record. Do not record credentials, certificate private keys, tokens,
-Secret contents, pod logs, SecretStore manifests, or credential-inventory query
+Record public links and non-secret identifiers in the release's tracking issue
+or release record. Record the installed deployment's chart, image reference,
+image variant, confirmation date, and owner only in the access-controlled
+private release record maintained by the release owners; do not put that
+customer-specific evidence in GitHub. The `DEPLOYMENT_BASELINE_TAG` itself is
+visible in the public workflow configuration and run logs once configured; the
+private record keeps the supporting evidence, confirmation date, and owner out
+of GitHub. Do not record credentials, certificate private keys, tokens, Secret
+contents, pod logs, SecretStore manifests, or credential-inventory query
 results; a database backup is recorded by reference only.
 
 The RC and final tag both deploy to the existing `statuslist` EKS release. This
@@ -44,6 +50,18 @@ and advances the version, none of which can be cleanly undone.
   for another target branch is open. Prepare a new version with **Release-plz PR**
   on `develop`; review and merge it before promoting. The version must be newer
   than the latest final tag or the RC workflow refuses to create a candidate.
+- [ ] Before each RC, check the installed chart, signing image variant, and
+  image reference with the deployment operator. The release maintainer records
+  the confirmation date, non-secret evidence, and owner in the access-controlled
+  private release record maintained by the release owners, then sets
+  `DEPLOYMENT_BASELINE_TAG` to the matching supported final release. The
+  baseline workflow currently supports only the `fscert` image variant; if the
+  installed variant differs, stop the release and extend the workflow's
+  attestation, image-resolution, and upgrade checks before cutting an RC. A
+  missing, invalid, or unsupported tag fails the deployment-baseline job and
+  blocks RC promotion. If the chart and image do not correspond to one final
+  tag, record the mismatch privately and extend the baseline test to model the
+  installed pair before cutting an RC.
 - [ ] Confirm `stage` will contain the current `main` history before the RC is
   tagged; the `stage` to `main` gate rejects a candidate that omits it.
 - [ ] Agree on the deployment window, validation owner, rollback decision
@@ -85,12 +103,15 @@ the files onto the branch. For each such pull request:
 3. Approve the candidate's **Deploy to Production** job when it waits on the
    `production` environment. The candidate is validated only when its whole
    **Build and Deploy to EKS** run concludes `success`, including CI, Helm
-   checks, image scan, provenance verification, **Direct Upgrade from Last
-   Release**, **Promote Scanned Digest to Release Tags**, **Deploy to
+   checks, image scan, provenance verification, **Direct Upgrade (latest-final)**
+   and **Direct Upgrade (deployment-baseline)**, **Promote Scanned Digest to Release Tags**, **Deploy to
    Production**, and **Record Validated Release Candidate**. The last job
    creates the `Release candidate v<version>-rc.<N>` prerelease, which records
    the run, commit, and pinned image reference. Then run the
    [smoke checks](#smoke-checks) against that digest.
+   The **Candidate Baseline Fixture Preflight (hosted)** and
+   **Candidate Baseline Fixture Preflight (private)** jobs install the candidate
+   as its own baseline with the corresponding profile on RC and dispatch runs.
 4. Do not change `stage` after the candidate you intend to promote. Every push
    to `stage` tags a new RC, and the final commit must have the same file tree
    as the highest-numbered RC; any difference, documentation included, fails
@@ -106,7 +127,12 @@ the files onto the branch. For each such pull request:
    GHCR** jobs are skipped, the image is rescanned, and tag promotion succeeds.
    Approve **Deploy to Production**. Compare the final `fscert` tag, deployed
    image, and RC prerelease record: all must resolve to the same index digest.
-   Confirm provenance names the RC ref, not the final ref. Run the
+   Confirm provenance names the RC ref, not the final ref. Confirm **Final
+   Release Baseline Preflight** passes after tag promotion; it uses disposable
+   kind infrastructure and does not promote or deploy anything. A red preflight
+   is not by itself a rollback signal: fix fixture or values issues in
+   `develop`, then use a workflow dispatch to validate the fix before the next
+   RC. Run the
    [smoke checks](#smoke-checks) and record the final run, digest, Helm
    revision, and results.
 7. Back-merge `main` into `develop` with a merge commit, using the branch
@@ -172,7 +198,9 @@ back-merge using the normal-promotion evidence fields below.
 
 ## Evidence and cleanup
 
-Add a short record to the release's tracking issue or release record. Leave
+Add a short public record to the release's tracking issue or release record and
+keep the deployment-specific evidence in the access-controlled private release
+record maintained by the release owners. Leave
 fields blank until the corresponding validation has actually run. The RC
 prerelease created by **Record Validated Release Candidate** already holds the
 candidate's run, commit, and image reference; link it instead of copying them.
@@ -185,10 +213,12 @@ candidate's run, commit, and image reference; link it instead of copying them.
 | Release-plz PR and prepared version | |
 | `develop` to `stage` PR, gate run, and stage commit | |
 | RC tag, tagging run, and RC prerelease record | |
-| RC deploy run, approval, and direct-upgrade result | |
+| RC deploy run, approval, and both direct-upgrade results | |
+| Deployment baseline confirmation recorded in the private release record | |
 | RC deployed Helm revision and smoke-check results | |
 | `stage` to `main` PR, gate run, and merge commit | |
 | Release approval, final tag, and final deploy run | |
+| Final baseline preflight result | |
 | Final tag and deployed digest comparison with the RC | |
 | Final Helm revision and smoke-check results | |
 | `main` to `develop` back-merge PR and merge commit | |
