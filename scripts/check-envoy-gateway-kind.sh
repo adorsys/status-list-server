@@ -293,8 +293,6 @@ for route in "$NAME-route" "$NAME-management-route"; do
     -o 'jsonpath={.status.ancestors[0].conditions[?(@.type=="Accepted")].status}'
 done
 
-# client-c gets the gateway CA from a ConfigMap: streaming it in through `kubectl exec -i`
-# sometimes left the file empty or truncated (#838).
 kubectl create configmap gateway-ca --from-file=ca.crt="$WORK/tls.crt" >/dev/null
 for client in client-a client-b client-d; do
   kubectl run "$client" --image "$CURL_IMAGE" --restart Never --command -- sleep 3600 >/dev/null
