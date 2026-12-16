@@ -616,7 +616,7 @@ jobs:
                   raise SystemExit(f"{label}: default app build must support in-memory startup")
               if "APP_DATABASE__BACKEND" in environment:
                   raise SystemExit(f"{label}: compiled features must select the default database backend")
-              if environment["APP_TELEMETRY__ENABLED"] != "false":
+              if environment.get("OTEL_EXPORTER_OTLP_ENDPOINT"):
                   raise SystemExit(f"{label}: telemetry must remain disabled by default")
               if environment["APP_SERVER__ENABLE_METRICS"] != "true":
                   raise SystemExit(f"{label}: the local metrics endpoint must remain enabled")

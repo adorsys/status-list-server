@@ -759,21 +759,14 @@ mod tests {
     #[cfg(not(feature = "acme"))]
     #[test]
     fn filesystem_provider_updates_expiry_metric_on_reload() {
-        use crate::config::{TelemetryConfig, TelemetryEnvironment};
-        use crate::utils::metrics::{metrics_test_lock, setup_metrics};
+        use crate::utils::metrics::{MetricsExport, metrics_test_lock, setup_metrics};
         use opentelemetry_sdk::Resource;
 
         let _metrics_guard = metrics_test_lock();
         let registry = prometheus::Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("cert-file-test")
                 .build(),
