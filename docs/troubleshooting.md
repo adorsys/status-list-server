@@ -685,7 +685,8 @@ egress as follows:
   `statuslist.networkPolicy.egressInternal`, on the database port only;
 - **any destination** on TCP `443` and TCP/UDP `53` (DNS/HTTPS); this egress rule has no
   destination selector, so it is not limited to the pod selectors;
-- and, when the `opentelemetry-collector` subchart is enabled, the collector pods on `4317`/`4318`.
+- the peers in `statuslist.networkPolicy.telemetryEgress`, the Collector that
+  `OTEL_EXPORTER_OTLP_ENDPOINT` names, on `4317`.
 
 Any other egress, e.g. a Vault/OpenBao server on a non-443 port, a different DB service name, an OTLP
 collector on a different port, or a `podSelector` that does not match the target labels, is
@@ -699,7 +700,7 @@ is open to all destinations); if it is blocked, it is usually on a non-443 port 
 kubectl get networkpolicy statuslist-status-list-server-network-policy -n statuslist -o yaml
 kubectl describe networkpolicy statuslist-status-list-server-network-policy -n statuslist
 kubectl get pods -l app.kubernetes.io/name=postgres -n statuslist
-kubectl get pods -l app.kubernetes.io/name=opentelemetry-collector -n statuslist
+kubectl get pods -l app.kubernetes.io/name=opentelemetry-collector -n monitoring
 ```
 
 **Fix:** Understand the chart's current limitation before changing anything:
@@ -719,8 +720,8 @@ no chart value today for arbitrary extra egress rules. So:
   - extend the chart to render configurable extra egress rules (a chart change, not a values
     change).
 
-Confirm target pods carry the selector labels the policy expects (`postgres`,
-`opentelemetry-collector`) and that `$otel.enabled` matches the OTLP rule.
+Confirm target pods carry the selector labels the policy expects: `postgres`, and the
+Collector's labels and namespace in `statuslist.networkPolicy.telemetryEgress`.
 
 **Prevention:** Enumerate every runtime dependency (DB, Vault/secret backend, OTLP) up front and
 make sure each is reachable on an allowed port under the default policy. If you need a port the

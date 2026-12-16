@@ -96,8 +96,7 @@ fn helm_template_with_registry(
             "statuslist.env.APP_ADMIN_AUTH__AUDIENCES=https://statuslist.test.example/admin",
             "--set",
             "statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16",
-        ])
-        .args(["--set", "opentelemetry-collector.enabled=false"]);
+        ]);
     if registry_volume {
         command.args([
             "--set",
@@ -375,7 +374,6 @@ fn release_production_overlays_supply_the_management_audience() {
             "--set",
             "statuslist.issuerRegistry.volume.configMap.name=status-list-server-issuers",
         ])
-        .args(["--set", "opentelemetry-collector.enabled=false"])
         .output()
         .unwrap();
     assert!(
@@ -787,6 +785,46 @@ fn rendered_chart_rejects_redis_network_policy_without_cache_egress() {
 }
 
 #[test]
+fn rendered_chart_rejects_otlp_endpoint_network_policy_without_telemetry_egress() {
+    let Some(output) = render_helm_failure(&[
+        "--set",
+        "statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.monitoring.svc.cluster.local:4317",
+        "--set",
+        "statuslist.networkPolicy.enabled=true",
+    ]) else {
+        return;
+    };
+
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("statuslist.networkPolicy.telemetryEgress must name the Collector"),
+        "helm template should reject an OTLP endpoint the NetworkPolicy would block"
+    );
+}
+
+#[test]
+fn rendered_chart_allows_https_otlp_endpoint_without_telemetry_egress() {
+    for endpoint in [
+        "https://otlp.example.com",
+        "https://otlp.example.com:443/v1",
+    ] {
+        let Some(rendered) = render_helm(&[
+            "--set",
+            &format!("statuslist.env.OTEL_EXPORTER_OTLP_ENDPOINT={endpoint}"),
+            "--set",
+            "statuslist.networkPolicy.enabled=true",
+        ]) else {
+            return;
+        };
+
+        assert!(
+            !rendered.contains("port: 4317"),
+            "{endpoint} leaves through the HTTPS egress and needs no OTLP rule"
+        );
+    }
+}
+
+#[test]
 fn rendered_chart_resolves_empty_database_env_values_to_helper_defaults() {
     let Some(rendered) = helm_template_chart_defaults(&[
         "--set-string",
@@ -1003,7 +1041,8 @@ fn rendered_chart_rejects_integer_env_values() {
     assert!(
         stderr.contains("got number, want null or string")
             || stderr.contains("got number, want string")
-            || stderr.contains("Expected: string, given: integer"),
+            || stderr.contains("Expected: string, given: integer")
+            || stderr.contains("Expected: [string,null], given: integer"),
         "integer APP_TOKEN_BYTES_CACHE__MAX_CAPACITY must be rejected by the string-typed env schema, or Helm renders 2592000 as 2.592e+06 and the u64 parse fails: {stderr}"
     );
     assert!(

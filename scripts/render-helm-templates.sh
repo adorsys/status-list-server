@@ -221,6 +221,32 @@ fi
 if grep -qE 'name: APP_SERVER__CERT__(EMAIL|ORGANIZATION|DNS__PROVIDER|ACME_DIRECTORY_URL|RENEWAL_CRON_SCHEDULE)$' "$DATEV_DEPLOYMENT"; then
   echo "ERROR: Datev staging must not render ACME certificate env"; exit 1
 fi
+if ! grep -A1 'name: OTEL_EXPORTER_OTLP_ENDPOINT$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "http://otel-collector.monitoring.svc.cluster.local:4317"'; then
+  echo "ERROR: Datev staging must send traces and logs to the shared Collector"; exit 1
+fi
+if ! grep -A1 'name: OTEL_METRICS_EXPORTER$' "$DATEV_DEPLOYMENT" | grep -q 'value: "prometheus"'; then
+  echo "ERROR: Datev staging metrics must stay on the ServiceMonitor scrape"; exit 1
+fi
+if ! grep -A1 'name: APP_SERVER__ENABLE_METRICS$' "$DATEV_DEPLOYMENT" | grep -q 'value: "true"'; then
+  echo "ERROR: Datev staging must serve /metrics for the ServiceMonitor scrape"; exit 1
+fi
+if ! grep -qx 'kind: ServiceMonitor' "${RENDER_TEMP}/rendered/datev-staging/status-list-server/templates/servicemonitor.yaml" 2>/dev/null; then
+  echo "ERROR: Datev staging must render the ServiceMonitor that scrapes /metrics"; exit 1
+fi
+python3 - "${RENDER_TEMP}/rendered/datev-staging/status-list-server/templates/network-policy.yaml" <<'PY'
+import sys
+import yaml
+
+policy = yaml.safe_load(open(sys.argv[1]))
+collector = {
+    'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'monitoring'}},
+    'podSelector': {'matchLabels': {'app.kubernetes.io/name': 'opentelemetry-collector',
+                                    'app.kubernetes.io/instance': 'otel-collector'}},
+}
+if not any(collector in rule.get('to', []) and {'port': 4317, 'protocol': 'TCP'} in rule['ports']
+           for rule in policy['spec']['egress']):
+    sys.exit('ERROR: Datev staging NetworkPolicy must allow OTLP to the shared Collector')
+PY
 helm template status-list-server "$CHART_DIR" \
   --set postgres.enabled=false \
   --set statuslist.env.APP_DATABASE__BACKEND=mysql \

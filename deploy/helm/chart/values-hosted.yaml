@@ -109,6 +109,3 @@ serviceMonitor:
 
 prometheusRule:
   enabled: true
-
-opentelemetry-collector:
-  enabled: false

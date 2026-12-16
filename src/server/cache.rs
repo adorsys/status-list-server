@@ -400,10 +400,7 @@ impl TokenBytesCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        config::{TelemetryConfig, TelemetryEnvironment},
-        utils::metrics::{metrics_test_lock, setup_metrics},
-    };
+    use crate::utils::metrics::{MetricsExport, metrics_test_lock, setup_metrics};
     use opentelemetry_sdk::Resource;
     use prometheus::{Encoder, Registry, TextEncoder};
 
@@ -890,15 +887,9 @@ mod tests {
     fn cache_counts_hits_and_misses_are_exported() {
         let _metrics_guard = metrics_test_lock();
         let registry = Registry::new();
-        let config = TelemetryConfig {
-            environment: TelemetryEnvironment::Development,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            sampler_ratio: 1.0,
-            enabled: false,
-        };
         let _meter_provider = setup_metrics(
             &registry,
-            &config,
+            MetricsExport::ScrapeOnly,
             Resource::builder()
                 .with_service_name("status-list-server-test")
                 .build(),
