@@ -974,3 +974,88 @@ on_every_backend!(assert_recount_is_refused_while_enforced:
     test_sqlite_recount_is_refused_while_enforced,
     test_mysql_recount_is_refused_while_enforced,
     test_postgres_recount_is_refused_while_enforced);
+
+#[cfg(feature = "sqlite")]
+mod cached_get_after_deletion {
+    use super::*;
+    use crate::domain::models::status_list::StatusListError;
+    use crate::test_utils::{publish_list, register_issuer, test_app_state};
+    use sea_orm::ConnectionTrait;
+
+    async fn retire_with_timestamp(db: &DatabaseConnection, list_id: &str, at: i64) {
+        list_quota::set_retired(
+            db,
+            &[list_id.to_string()],
+            true,
+            &crate::test_utils::test_tiers(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE status_lists SET retired_at = {at} WHERE list_id = '{list_id}'"
+        ))
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_status_list_returns_not_found_for_a_cached_list_deleted_after_retention() {
+        let db = crate::test_utils::sqlite_test_db(None).await;
+        let state = test_app_state(Some(db.clone())).await;
+        let service = &state.service;
+        register_issuer(service, "one").await;
+        publish_list(service, "one", "old").await;
+        let retired_at = 1_000_000;
+        retire_with_timestamp(&db, "old", retired_at).await;
+
+        let cached = service.get_status_list("old").await.unwrap();
+        assert_eq!(cached.retired_at, Some(retired_at));
+        assert!(
+            service
+                .status_list_cache()
+                .get("old")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        list_quota::delete_retired(&db, &["old".into()], now, 0)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            service.get_status_list("old").await,
+            Err(StatusListError::NotFound)
+        ));
+        assert!(
+            service
+                .status_list_cache()
+                .get("old")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_status_list_skips_the_database_for_a_retired_list_inside_retention() {
+        let db = crate::test_utils::sqlite_test_db(None).await;
+        let state = test_app_state(Some(db.clone())).await;
+        let service = &state.service;
+        register_issuer(service, "one").await;
+        publish_list(service, "one", "recent").await;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        retire_with_timestamp(&db, "recent", now).await;
+        service.get_status_list("recent").await.unwrap();
+
+        // Drop the table so any lookup fails: a cache hit inside retention must not query it.
+        db.execute_unprepared("PRAGMA foreign_keys = OFF; DROP TABLE status_lists")
+            .await
+            .unwrap();
+
+        let record = service.get_status_list("recent").await.unwrap();
+        assert_eq!(record.retired_at, Some(now));
+    }
+}
