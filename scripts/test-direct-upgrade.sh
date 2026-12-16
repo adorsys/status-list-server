@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
-# Exercise the released chart and image against the candidate on one database.
+# Exercise the released chart and image against the candidate on one database,
+# preserving the deployment profile for both the baseline install and upgrade.
 set -euo pipefail
 
-if [[ $# -ne 5 ]]; then
-  echo "usage: $0 <previous-chart> <candidate-chart> <previous-digest> <candidate-digest> <image-base>" >&2
+if [[ $# -ne 6 ]]; then
+  echo "usage: $0 <previous-chart> <candidate-chart> <candidate-values> <previous-digest> <candidate-digest> <image-base>" >&2
   exit 2
 fi
 
 previous_chart=$1
 candidate_chart=$2
-previous_digest=$3
-candidate_digest=$4
+candidate_values=$3
+previous_digest=$4
+candidate_digest=$5
 namespace=direct-upgrade
 release=statuslist
-image=$5
+image=$6
 values=scripts/direct-upgrade-values.yaml
-candidate_values=scripts/direct-upgrade-candidate-values.yaml
 fixture_dir=$(mktemp -d)
 port_forward_pid=
 postgres_forward_pid=
@@ -94,10 +95,15 @@ list_fields() {
 
 deployment="${release}-status-list-server-deployment"
 kubectl create namespace "$namespace"
+kubectl create configmap direct-upgrade-issuers -n "$namespace" \
+  --from-literal='issuers.yaml=version: 1
+issuers: []
+admins: []'
 
 # An older chart may bundle a Collector, on by default; the test needs none.
 helm install "$release" "$previous_chart" -n "$namespace" \
   -f "$values" \
+  -f "$candidate_values" \
   "${cert_args[@]}" \
   --set opentelemetry-collector.enabled=false \
   --set-string "statuslist.image.repository=$image" \
@@ -107,6 +113,7 @@ kubectl rollout status "deployment/$deployment" -n "$namespace" --timeout 2m
 
 quota_present=$(psql_in_cluster "SELECT to_regclass('public.list_quota') IS NOT NULL")
 issuers_present=$(psql_in_cluster "SELECT to_regclass('public.issuers') IS NOT NULL")
+key_id_present=$(psql_in_cluster "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'credentials' AND column_name = 'key_id')")
 if [[ "$issuers_present" == t ]]; then
   psql_in_cluster "INSERT INTO issuers (issuer, aggregation_id) VALUES ('upgrade-fixture', '11111111-1111-4111-8111-111111111111')"
   psql_in_cluster "INSERT INTO issuers (issuer, aggregation_id) SELECT 'upgrade-load-' || n, ('11111111-1111-4111-8111-' || lpad(n::text, 12, '0'))::uuid FROM generate_series(1, 3) AS n"
@@ -211,7 +218,8 @@ if [[ "$issuers_present" == t ]]; then
 fi
 aggregation_first=$(ISSUER=upgrade-fixture yq -er '.issuers[] | select(.id == strenv(ISSUER)) | .aggregation_id' "$fixture_dir/issuers.yaml")
 kubectl create configmap direct-upgrade-issuers -n "$namespace" \
-  --from-file="issuers.yaml=$fixture_dir/issuers.yaml"
+  --from-file="issuers.yaml=$fixture_dir/issuers.yaml" \
+  --dry-run=client -o yaml | kubectl apply -f -
 if [[ "$quota_present" == t ]]; then
   psql_in_cluster "UPDATE issuers SET list_count = 1 WHERE issuer = 'upgrade-fixture'"
   psql_in_cluster "UPDATE issuers SET list_count = 1000 WHERE issuer LIKE 'upgrade-load-%'"
@@ -291,10 +299,12 @@ fi
   exit 1
 }
 assert_exported_aggregation_ids
-[[ $(psql_in_cluster "SELECT COUNT(*) = 1 AND COUNT(*) FILTER (WHERE key_id IS NOT NULL AND key_id <> '') = 1 FROM credentials WHERE issuer = 'upgrade-load-1'") == t ]] || {
-  echo "::error::The missing legacy key ID was not generated."
-  exit 1
-}
+if [[ "$key_id_present" == f ]]; then
+  [[ $(psql_in_cluster "SELECT COUNT(*) = 1 AND COUNT(*) FILTER (WHERE key_id IS NOT NULL AND key_id <> '') = 1 FROM credentials WHERE issuer = 'upgrade-load-1'") == t ]] || {
+    echo "::error::The missing legacy key ID was not generated."
+    exit 1
+  }
+fi
 if [[ "$quota_present" == f ]]; then
   [[ $(psql_in_cluster "SELECT list_count FROM issuers WHERE issuer = 'upgrade-fixture'") == 1 ]] || {
     echo "::error::The upgraded issuer's list count was not backfilled."
