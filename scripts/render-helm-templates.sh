@@ -224,6 +224,9 @@ fi
 if ! grep -A1 'name: OTEL_EXPORTER_OTLP_ENDPOINT$' "$DATEV_DEPLOYMENT" | grep -Fq 'value: "http://otel-collector.monitoring.svc.cluster.local:4317"'; then
   echo "ERROR: Datev staging must send traces and logs to the shared Collector"; exit 1
 fi
+if ! grep -A1 'name: OTEL_RESOURCE_ATTRIBUTES$' "$DATEV_DEPLOYMENT" | grep -Fq 'deployment.environment.name=production'; then
+  echo "ERROR: Datev staging is the production deployment and must report itself as one"; exit 1
+fi
 if ! grep -A1 'name: OTEL_METRICS_EXPORTER$' "$DATEV_DEPLOYMENT" | grep -q 'value: "prometheus"'; then
   echo "ERROR: Datev staging metrics must stay on the ServiceMonitor scrape"; exit 1
 fi
