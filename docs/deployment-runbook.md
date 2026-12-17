@@ -283,7 +283,7 @@ Use `helm upgrade --install` rather than `helm install` so the same command both
 
 `values.yaml` ships with Ingress enabled, a neutral `localhost` host, and no TLS/cert-manager redirect annotations. For your own public deployment:
 
-- Set `global.domain` to derive `statuslist.<global.domain>` and `*.<global.domain>` from one chart-wide value, or set `statuslist.ingress.externalDnsHostname` and `statuslist.ingress.tls.hosts` explicitly.
+- Set `global.domain` to derive the exact `statuslist.<global.domain>` host for ingress and TLS, or set `statuslist.ingress.externalDnsHostname` and `statuslist.ingress.tls.hosts` explicitly.
 - Ensure your Ingress controller (e.g. ingress-nginx) and certificate issuer (e.g. cert-manager) actually exist in your cluster, then add TLS/cert-manager annotations such as `cert-manager.io/cluster-issuer` and nginx SSL redirects in your environment overlay.
 - Or set `statuslist.ingress.enabled=false` and expose the `ClusterIP` Service another way (NodePort, port-forward, or a LoadBalancer).
 
@@ -407,8 +407,8 @@ When an Ingress and Gateway serve the same hostname during a handoff, set
 `statuslist.ingress.externalDnsEnabled=false` in a reviewed release before
 another DNS writer takes ownership. This retains the Ingress but makes
 ExternalDNS use annotation-only hostname discovery without a hostname
-annotation. Inspect Ingress rules, TLS hosts (including wildcards), Services,
-and the authoritative records to confirm no source still claims the name.
+annotation. Inspect Ingress rules, exact TLS hosts, Services, and the
+authoritative records to confirm no source still claims the name.
 Record the DNS writer, target, TTL and rollback route for each hostname.
 
 Before changing DNS, pin probes to Envoy's load balancer while retaining the
@@ -1216,9 +1216,8 @@ rollback does not remove the cert-manager signing Secret by default. Delete it a
 its private key through the infrastructure change process once no deployment uses it.
 
 Before deploying this chart to either EKS or Datev, verify that the installed
-ESO CRDs serve `external-secrets.io/v1beta1` for ExternalSecret and SecretStore.
-The chart still renders that version; Datev's own ExternalSecret uses `v1`.
-Plan a separate chart migration to `v1` after checking both clusters.
+ESO CRDs serve `external-secrets.io/v1` for ExternalSecret and SecretStore.
+The chart renders both resources with that API version.
 
 Before triggering a tagged release, provide the `status-list-server-issuers`
 ConfigMap in `statuslist`. The workflow checks for an enabled admin principal
@@ -1555,7 +1554,7 @@ statuslist:
       enabled: true
       annotations:
         # Match the public Ingress body-size limit (default 10m).
-        nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+        nginx.org/client-max-body-size: "10m"
 
   networkPolicy:
     # If networkPolicy.enabled=true, you must now explicitly allow the

@@ -11,7 +11,7 @@
         "domain": {
           "type": "string",
           "title": "Public DNS suffix",
-          "description": "Chart-wide public DNS suffix. When set, the default ingress host becomes statuslist.<domain> and the default TLS host becomes *.<domain>. Leave empty for provider-neutral defaults. Rendered hostnames are normalized to lowercase.",
+          "description": "Chart-wide public DNS suffix. When set, the default ingress and TLS hosts become the exact statuslist.<domain> hostname. Leave empty for provider-neutral defaults. Rendered hostnames are normalized to lowercase.",
           "pattern": "^$|^([A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}\\.?$"
         }
       }
@@ -242,7 +242,7 @@
         "ingress": {
           "type": "object",
           "title": "Ingress",
-          "description": "NGINX Ingress exposing the application. Host defaults to statuslist.<global.domain> when set, otherwise localhost. TLS hosts default to *.<global.domain> when global.domain is set, or to the rendered ingress host when secretName is set explicitly.",
+          "description": "NGINX Ingress exposing the application. Host defaults to statuslist.<global.domain> when set, otherwise localhost. TLS hosts default to the exact rendered ingress host when secretName is set.",
           "properties": {
             "externalDnsEnabled": {
               "type": "boolean",
@@ -271,7 +271,7 @@
             "annotations": {
               "type": "object",
               "title": "Ingress annotations",
-              "description": "NGINX/cert-manager annotations, e.g. cert-manager.io/cluster-issuer and nginx.ingress.kubernetes.io/ssl-redirect.",
+              "description": "NGINX Inc Ingress Controller / cert-manager annotations, e.g. cert-manager.io/cluster-issuer and nginx.org/ssl-redirect.",
               "additionalProperties": { "type": "string" }
             },
             "tls": {
@@ -281,7 +281,7 @@
                 "hosts": {
                   "type": "array",
                   "title": "TLS hostnames",
-                  "description": "Explicit TLS hostnames. Empty defaults to *.<global.domain>, or to the rendered ingress host when secretName is set.",
+                  "description": "Exact TLS hostnames. Empty defaults to the rendered ingress host when secretName is set.",
                   "items": { "type": "string", "minLength": 1 }
                 },
                 "secretName": {

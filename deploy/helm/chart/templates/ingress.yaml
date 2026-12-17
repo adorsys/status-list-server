@@ -6,15 +6,12 @@
 {{- $_ := required "hosted ingress requires statuslist.ingress.externalDnsHostname" .Values.statuslist.ingress.externalDnsHostname }}
 {{- $_ := required "hosted ingress requires statuslist.ingress.tls.secretName" .Values.statuslist.ingress.tls.secretName }}
 {{- end }}
-{{- $globalDomain := include "status-list-server-chart.globalDomain" . }}
 {{- $ingressHost := include "status-list-server-chart.publicHost" . }}
 {{- $tlsHosts := list }}
 {{- range (.Values.statuslist.ingress.tls.hosts | default list) }}
 {{- $tlsHosts = append $tlsHosts (. | lower) }}
 {{- end }}
-{{- if and (eq (len $tlsHosts) 0) $globalDomain }}
-{{- $tlsHosts = list (printf "*.%s" $globalDomain) }}
-{{- else if and (eq (len $tlsHosts) 0) .Values.statuslist.ingress.tls.secretName }}
+{{- if and (eq (len $tlsHosts) 0) .Values.statuslist.ingress.tls.secretName }}
 {{- $tlsHosts = list $ingressHost }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
@@ -78,7 +75,7 @@ metadata:
     external-dns.alpha.kubernetes.io/ingress-hostname-source: annotation-only
     {{- end }}
     # Regex paths: management writes share /api/v1/status-lists/ with public reads.
-    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.org/path-regex: "case_insensitive"
     {{- if and .Values.statuslist.ingress.externalDnsEnabled (ne $mgmtHost "localhost") (ne (.Values.statuslist.ingress.management.hostname | default "") "") }}
     external-dns.alpha.kubernetes.io/hostname: {{ $mgmtHost }}
     {{- end }}
@@ -98,7 +95,7 @@ spec:
             name: {{ include "status-list-server-chart.fullname" . }}-internal-service
             port:
               number: {{ .Values.statuslist.service.managementPort }}
-{{- /* Falls back to the public TLS secret, fine for a wildcard cert covering both hosts. */}}
+{{- /* Falls back to the public TLS secret when management uses a separate exact hostname. */}}
 {{- $mgmtTlsSecret := .Values.statuslist.ingress.management.tls.secretName | default "" }}
 {{- if and (eq $mgmtTlsSecret "") .Values.statuslist.ingress.tls.secretName }}
 {{- $mgmtTlsSecret = .Values.statuslist.ingress.tls.secretName }}
