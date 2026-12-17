@@ -393,7 +393,7 @@ done
         self.assertEqual(package['dependencies']['markdownlint-cli2'], pins['MARKDOWNLINT_VERSION'])
         for reference in [
             'EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa',
-            'DavidAnson/markdownlint-cli2-action@696eb3f2509270d7b882d2aa68347bc676e7af34',
+            'DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7',
             'tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf',
             'aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25',
         ]:
