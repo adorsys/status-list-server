@@ -2,14 +2,16 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use crate::domain::models::status_list::MIN_RETIRED_LIST_RETENTION_SECS;
 use crate::domain::models::tier::{IssuerTier, Tiers};
+use crate::domain::ports::StatusListRepo;
 
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::fixtures;
 use crate::outbound::sql::list_quota::{self, IssuerCount, ListQuotaError, StartupState};
 use crate::outbound::sql::models::{StatusListHistoryRecord, StatusListRecord};
-use crate::outbound::sql::{RepositoryError, SeaOrmStore};
+use crate::outbound::sql::{RepositoryError, SeaOrmStore, SqlStatusListRepo};
 
 #[cfg(feature = "mysql")]
 use crate::outbound::sql::test_containers::mysql_helpers;
@@ -277,6 +279,313 @@ on_every_backend!(assert_retirement_releases_quota_without_losing_reads:
     test_mysql_retirement_releases_quota_without_losing_reads,
     test_postgres_retirement_releases_quota_without_losing_reads);
 
+async fn assert_delete_retired_requires_retention_and_keeps_tombstone(
+    db: Arc<DatabaseConnection>,
+    backend: &str,
+) {
+    use crate::outbound::sql::models::{
+        status_list_allocations, status_list_history, status_list_id_registry, status_lists,
+    };
+    use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+
+    seed_retirement_lists(&db).await;
+    let retired_at = 1_000_000;
+    list_quota::set_retired(
+        &db,
+        &["first".into()],
+        true,
+        &retirement_tiers(3, 3),
+        &standard_registry(),
+    )
+    .await
+    .unwrap();
+    let mut list: status_lists::ActiveModel = status_lists::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    list.retired_at = Set(Some(retired_at));
+    list.update(&*db).await.unwrap();
+    let allocation: status_list_allocations::ActiveModel = status_list_allocations::ActiveModel {
+        list_id: Set("first".into()),
+        idx: Set(7),
+    };
+    allocation.insert(&*db).await.unwrap();
+
+    let minimum_retention = i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap();
+    let early = retired_at + minimum_retention - 1;
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["first".into()], early, 0).await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    let configured_retention = 180 * 24 * 60 * 60;
+    assert!(matches!(
+        list_quota::delete_retired(
+            &db,
+            &["first".into()],
+            retired_at + configured_retention - 1,
+            configured_retention as u64,
+        )
+        .await,
+        Err(ListQuotaError::RetentionNotElapsed { .. })
+    ));
+
+    let eligible = retired_at + minimum_retention;
+    assert_eq!(
+        list_quota::delete_retired(&db, &["first".into(), "first".into()], eligible, 0)
+            .await
+            .unwrap(),
+        ["first"]
+    );
+    assert_eq!(fixtures::list_count(&db, "issuer").await, 2, "on {backend}");
+    assert!(
+        SeaOrmStore::<StatusListRecord>::new(db.clone())
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        status_list_history::Entity::find()
+            .filter(status_list_history::Column::ListId.eq("first"))
+            .all(&*db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(
+        status_list_allocations::Entity::find()
+            .filter(status_list_allocations::Column::ListId.eq("first"))
+            .all(&*db)
+            .await
+            .unwrap()
+            .is_empty(),
+        "allocations must be removed by the FK cascade on {backend}"
+    );
+    assert!(matches!(
+        publish(
+            &SeaOrmStore::<StatusListRecord>::new(db.clone()),
+            "first",
+            "other-issuer",
+            10,
+        )
+        .await,
+        Err(RepositoryError::DuplicateEntry)
+    ));
+    let tombstone = status_list_id_registry::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.issuer, "issuer");
+    assert_eq!(tombstone.retired_at, Some(retired_at));
+    assert!(tombstone.deleted_at.is_some());
+
+    let repo = SqlStatusListRepo::new(SeaOrmStore::<StatusListRecord>::new(db.clone()));
+    assert!(repo.is_deleted("first").await.unwrap());
+    fixtures::insert_list_as_old_pod(&db, "first", "issuer").await;
+    assert!(
+        !repo.is_deleted("first").await.unwrap(),
+        "a tombstone is not a deletion while the list row exists on {backend}"
+    );
+    let mut reused: status_lists::ActiveModel = status_lists::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    reused.retired_at = Set(Some(retired_at));
+    reused.update(&*db).await.unwrap();
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["first".into()], eligible, 0).await,
+        Err(ListQuotaError::AlreadyDeleted(_))
+    ));
+}
+
+on_every_backend!(assert_delete_retired_requires_retention_and_keeps_tombstone:
+    test_sqlite_delete_retired_requires_retention_and_keeps_tombstone,
+    test_mysql_delete_retired_requires_retention_and_keeps_tombstone,
+    test_postgres_delete_retired_requires_retention_and_keeps_tombstone);
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_delete_retired_deduplicates_case_insensitive_ids() {
+    let test_db = mysql_helpers::MysqlTestDb::start().await;
+    let db = test_db.connection().await;
+    seed_retirement_lists(&db).await;
+    list_quota::set_retired(
+        &db,
+        &["first".into()],
+        true,
+        &retirement_tiers(3, 3),
+        &standard_registry(),
+    )
+    .await
+    .expect("retire list");
+
+    let retired_at = 1_000_000;
+    let mut list: crate::outbound::sql::models::status_lists::ActiveModel =
+        crate::outbound::sql::models::status_lists::Entity::find_by_id("first")
+            .one(&*db)
+            .await
+            .expect("find list")
+            .expect("list exists")
+            .into();
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+    list.retired_at = Set(Some(retired_at));
+    list.update(&*db).await.expect("age retired list");
+
+    let eligible = retired_at + i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap();
+    let deleted = list_quota::delete_retired(&db, &["first".into(), "FIRST".into()], eligible, 0)
+        .await
+        .expect("case variants resolve to one stored row");
+
+    assert_eq!(deleted, ["first"]);
+    assert_eq!(fixtures::list_count(&db, "issuer").await, 2);
+}
+
+async fn assert_delete_retired_rejects_unretired_lists_atomically(
+    db: Arc<DatabaseConnection>,
+    backend: &str,
+) {
+    use crate::outbound::sql::models::status_lists;
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+    seed_retirement_lists(&db).await;
+    let store = SeaOrmStore::<StatusListRecord>::new(db.clone());
+    let count_before = fixtures::list_count(&db, "issuer").await;
+    let eligible = 1_000_000 + i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap();
+
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["second".into()], eligible, 0).await,
+        Err(ListQuotaError::NotRetired(id)) if id == "second"
+    ));
+    assert!(store.find_one_by("second").await.unwrap().is_some());
+    assert_eq!(
+        fixtures::list_count(&db, "issuer").await,
+        count_before,
+        "on {backend}"
+    );
+
+    list_quota::set_retired(
+        &db,
+        &["first".into()],
+        true,
+        &retirement_tiers(3, 3),
+        &standard_registry(),
+    )
+    .await
+    .unwrap();
+    let mut first: status_lists::ActiveModel = status_lists::Entity::find_by_id("first")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap()
+        .into();
+    first.retired_at = Set(Some(1_000_000));
+    first.update(&*db).await.unwrap();
+    let count_after_retirement = fixtures::list_count(&db, "issuer").await;
+
+    assert!(matches!(
+        list_quota::delete_retired(&db, &["first".into(), "second".into()], eligible, 0).await,
+        Err(ListQuotaError::NotRetired(id)) if id == "second"
+    ));
+    assert!(
+        store
+            .find_one_by("first")
+            .await
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .is_some()
+    );
+    assert!(
+        store
+            .find_one_by("second")
+            .await
+            .unwrap()
+            .unwrap()
+            .retired_at
+            .is_none()
+    );
+    assert_eq!(
+        fixtures::list_count(&db, "issuer").await,
+        count_after_retirement,
+        "failed deletion must not change list_count on {backend}"
+    );
+}
+
+on_every_backend!(assert_delete_retired_rejects_unretired_lists_atomically:
+    test_sqlite_delete_retired_rejects_unretired_lists_atomically,
+    test_mysql_delete_retired_rejects_unretired_lists_atomically,
+    test_postgres_delete_retired_rejects_unretired_lists_atomically);
+
+async fn assert_delete_retired_backfills_missing_registry(
+    db: Arc<DatabaseConnection>,
+    _backend: &str,
+) {
+    use crate::outbound::sql::models::{status_list_id_registry, status_lists};
+    use sea_orm::EntityTrait;
+
+    seed_retirement_lists(&db).await;
+    list_quota::set_retired(
+        &db,
+        &["third".into()],
+        true,
+        &retirement_tiers(2, 2),
+        &standard_registry(),
+    )
+    .await
+    .unwrap();
+    let row = status_lists::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    let retired_at = row.retired_at.unwrap();
+
+    assert!(
+        status_list_id_registry::Entity::find_by_id("third")
+            .one(&*db)
+            .await
+            .unwrap()
+            .is_none(),
+        "the old-pod list must not have a registry row before deletion"
+    );
+    list_quota::delete_retired(
+        &db,
+        &["third".into()],
+        retired_at + i64::try_from(MIN_RETIRED_LIST_RETENTION_SECS).unwrap(),
+        0,
+    )
+    .await
+    .unwrap();
+
+    let tombstone = status_list_id_registry::Entity::find_by_id("third")
+        .one(&*db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.issuer, "issuer");
+    assert_eq!(tombstone.retired_at, Some(retired_at));
+    assert!(tombstone.deleted_at.is_some());
+}
+
+on_every_backend!(assert_delete_retired_backfills_missing_registry:
+    test_sqlite_delete_retired_backfills_missing_registry,
+    test_mysql_delete_retired_backfills_missing_registry,
+    test_postgres_delete_retired_backfills_missing_registry);
+
 async fn assert_unretire_obeys_quota(db: Arc<DatabaseConnection>, backend: &str) {
     seed_retirement_lists(&db).await;
     let store = SeaOrmStore::<StatusListRecord>::new(db.clone());
@@ -450,6 +759,28 @@ on_every_backend!(assert_retirement_is_atomic_and_uses_registry_tier:
     test_sqlite_retirement_is_atomic_and_uses_registry_tier,
     test_mysql_retirement_is_atomic_and_uses_registry_tier,
     test_postgres_retirement_is_atomic_and_uses_registry_tier);
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn test_mysql_retirement_deduplicates_case_insensitive_ids() {
+    let test_db = mysql_helpers::MysqlTestDb::start().await;
+    let db = test_db.connection().await;
+    seed_retirement_lists(&db).await;
+
+    let changes = list_quota::set_retired(
+        &db,
+        &["first".into(), "FIRST".into()],
+        true,
+        &retirement_tiers(2, 2),
+        &standard_registry(),
+    )
+    .await
+    .expect("case variants resolve to one stored row");
+
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].list_id, "first");
+    assert_eq!(changes[0].active_count, 2);
+}
 
 async fn assert_retirement_races_with_update(db: Arc<DatabaseConnection>, backend: &str) {
     fixtures::seed_credential(&db, "issuer").await;
@@ -643,3 +974,88 @@ on_every_backend!(assert_recount_is_refused_while_enforced:
     test_sqlite_recount_is_refused_while_enforced,
     test_mysql_recount_is_refused_while_enforced,
     test_postgres_recount_is_refused_while_enforced);
+
+#[cfg(feature = "sqlite")]
+mod cached_get_after_deletion {
+    use super::*;
+    use crate::domain::models::status_list::StatusListError;
+    use crate::test_utils::{publish_list, register_issuer, test_app_state};
+    use sea_orm::ConnectionTrait;
+
+    async fn retire_with_timestamp(db: &DatabaseConnection, list_id: &str, at: i64) {
+        list_quota::set_retired(
+            db,
+            &[list_id.to_string()],
+            true,
+            &crate::test_utils::test_tiers(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared(&format!(
+            "UPDATE status_lists SET retired_at = {at} WHERE list_id = '{list_id}'"
+        ))
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn get_status_list_returns_not_found_for_a_cached_list_deleted_after_retention() {
+        let db = crate::test_utils::sqlite_test_db(None).await;
+        let state = test_app_state(Some(db.clone())).await;
+        let service = &state.service;
+        register_issuer(service, "one").await;
+        publish_list(service, "one", "old").await;
+        let retired_at = 1_000_000;
+        retire_with_timestamp(&db, "old", retired_at).await;
+
+        let cached = service.get_status_list("old").await.unwrap();
+        assert_eq!(cached.retired_at, Some(retired_at));
+        assert!(
+            service
+                .status_list_cache()
+                .get("old")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        list_quota::delete_retired(&db, &["old".into()], now, 0)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            service.get_status_list("old").await,
+            Err(StatusListError::NotFound)
+        ));
+        assert!(
+            service
+                .status_list_cache()
+                .get("old")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn get_status_list_skips_the_database_for_a_retired_list_inside_retention() {
+        let db = crate::test_utils::sqlite_test_db(None).await;
+        let state = test_app_state(Some(db.clone())).await;
+        let service = &state.service;
+        register_issuer(service, "one").await;
+        publish_list(service, "one", "recent").await;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        retire_with_timestamp(&db, "recent", now).await;
+        service.get_status_list("recent").await.unwrap();
+
+        // Drop the table so any lookup fails: a cache hit inside retention must not query it.
+        db.execute_unprepared("PRAGMA foreign_keys = OFF; DROP TABLE status_lists")
+            .await
+            .unwrap();
+
+        let record = service.get_status_list("recent").await.unwrap();
+        assert_eq!(record.retired_at, Some(now));
+    }
+}

@@ -218,6 +218,19 @@ impl StatusListRepo for SqlStatusListRepo {
             .map_err(Into::into)
     }
 
+    async fn is_deleted(&self, list_id: &str) -> Result<bool, StatusListError> {
+        use sea_orm::EntityTrait;
+
+        crate::utils::metrics_db::time_query("is_deleted", "status_list", async {
+            models::status_lists::Entity::find_by_id(list_id)
+                .one(self.store.current().as_ref())
+                .await
+                .map(|row| row.is_none())
+                .map_err(|error| store::find_err(error).into())
+        })
+        .await
+    }
+
     async fn create(&self, command: CreateStatusList) -> Result<(), StatusListError> {
         self.store
             .create_status_list(

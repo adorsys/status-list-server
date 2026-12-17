@@ -213,6 +213,26 @@ pub(crate) mod status_lists {
 
 pub(crate) type StatusListRecord = status_lists::Model;
 
+#[allow(unreachable_pub)]
+pub(crate) mod status_list_id_registry {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]
+    #[sea_orm(table_name = "status_list_id_registry")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub list_id: String,
+        pub issuer: String,
+        pub retired_at: Option<i64>,
+        pub deleted_at: Option<i64>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 // Immutable snapshots kept for draft-21 §8.4 `?time=` lookups.
 pub(crate) mod status_list_history {
     use super::*;

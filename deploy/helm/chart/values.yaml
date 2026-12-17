@@ -139,7 +139,7 @@ statuslist:
     # The chart rejects APP_DATABASE__URL and APP_DATABASE__PASSWORD here; use APP_DATABASE__PASSWORD_FILE.
     # Cache backend: memory or redis (redis needs APP_CACHE__HOST).
     APP_CACHE__BACKEND: "memory"
-    # Status-list cache TTL in seconds; "0" disables the cache.
+    # Status-list cache TTL in seconds; "0" disables it, otherwise it must be below 90 days.
     APP_CACHE__TTL: "300"
     # Memory backend only; Redis expires keys by TTL.
     APP_CACHE__MAX_CAPACITY: "1000"
