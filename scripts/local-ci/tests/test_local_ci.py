@@ -394,7 +394,7 @@ done
         for reference in [
             'EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa',
             'DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7',
-            'tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf',
+            'tombi-toml/setup-tombi@8db5783a902890d78c51007afcc16036e02c9f76',
             'aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25',
         ]:
             self.assertIn(reference, workflow + helm_checks + deny)
