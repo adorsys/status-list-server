@@ -8,7 +8,7 @@ This guide shows you how to deploy the Status List Server on Kubernetes with the
 * [Helm](https://helm.sh/docs/intro/install/) and [`kubectl`](https://kubernetes.io/docs/tasks/tools/).
 * An ingress controller and [cert-manager](https://cert-manager.io/docs/installation/) if you expose the server over HTTPS, or [Envoy Gateway](https://gateway.envoyproxy.io/) v1.10.0 on Kubernetes v1.34–v1.37 for [Gateway API mode](#gateway-api-mode).
 * Access to the public images at `ghcr.io/adorsys/status-list-server`.
-* [External Secrets Operator (ESO)](https://external-secrets.io/latest/) if you enable `externalSecret.enabled=true`. With ESO enabled, the chart renders `ExternalSecret` and `SecretStore` resources with `apiVersion: external-secrets.io/v1beta1` to match the API version served by the currently-deployed ESO. A `ClusterSecretStore` referenced through `externalSecret.spec.secretStoreRef` is cluster-scoped and must already exist (and serve the same API group) before installing or upgrading this chart.
+* [External Secrets Operator (ESO)](https://external-secrets.io/latest/) if you enable `externalSecret.enabled=true`. With ESO enabled, the chart renders `ExternalSecret` and `SecretStore` resources with `apiVersion: external-secrets.io/v1`; verify that the installed ESO CRDs serve `v1`. A `ClusterSecretStore` referenced through `externalSecret.spec.secretStoreRef` is cluster-scoped and must already exist (and serve the same API group) before installing or upgrading this chart.
 * (Optional) The `AlertmanagerConfig` CRD if you use alert configuration. It is provided by [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack) or the [standalone Prometheus Operator](https://github.com/prometheus-operator/prometheus-operator).
 
 ## Choose Your Image Variant
@@ -39,7 +39,7 @@ For production, pin the exact artifact by digest rather than tag. A digest is va
 * [`chart/values-aws-nlb.yaml`](chart/values-aws-nlb.yaml): optional AWS/EKS direct Network Load Balancer overlay.
 * [`chart/values-envoy-gateway.yaml`](chart/values-envoy-gateway.yaml): [Gateway API mode](#gateway-api-mode) behind the reference Envoy Gateway setup.
 * [`chart/values-production.yaml`](chart/values-production.yaml): production delta applied after `values-aws.yaml` by release deployments.
-* `global.domain`: chart-wide public DNS suffix. When set, Ingress defaults derive `statuslist.<global.domain>` and `*.<global.domain>` from this single value. Rendered hostnames are normalized to lowercase.
+* `global.domain`: chart-wide public DNS suffix. When set, Ingress and TLS defaults derive the exact `statuslist.<global.domain>` hostname from this value. Rendered hostnames are normalized to lowercase.
 * `postgres.persistence.storageClass`: leave as `""` to use the cluster default StorageClass; set explicitly in environment overlays when needed.
 * `mysql.auth.username`, `mysql.auth.database`, `mysql.service.port`: connection defaults for an external MySQL database after `APP_DATABASE__HOST` is set.
 * `statuslist.image.variant`: selected image variant when no explicit `tag` or `digest` is set (`fscert`, `aws`, `gcp`, `azure`, or `vault`).
@@ -174,7 +174,7 @@ Replace `<HOSTED_ZONE_ID>`, `<REGION>`, and `<ACCOUNT_ID>` with your values. The
 
 External Secret Operator's `SecretStore` is provider-neutral via `secretStore.provider` (`aws` | `vault` | `gcp` | `azure` | `raw`). It has no default; the chart fails if you enable a SecretStore without choosing one. A `SecretStore` is rendered **only** when `externalSecret.enabled=true` **and** `secretStore.enabled=true`. In the no-ESO fallback mode it is never emitted, so a cluster without ESO CRDs accepts the release.
 
-This chart uses the ESO API group/version `external-secrets.io/v1beta1` for the resources it renders (`ExternalSecret`, `SecretStore`). This matches the API version served by current ESO releases (>= 0.11.0 serves `v1beta1`; newer releases serve both `v1` and `v1beta1`). Before installing with ESO enabled, verify that the installed CRDs serve `v1beta1` for `externalsecrets.external-secrets.io`, `secretstores.external-secrets.io`, and `clustersecretstores.external-secrets.io`. Keep the controller and its CRDs in lockstep; mismatched controller/CRD versions can cause Kubernetes to reject the rendered resources or ESO reconciliation to fail.
+This chart uses the ESO API group/version `external-secrets.io/v1` for the resources it renders (`ExternalSecret`, `SecretStore`). Before installing with ESO enabled, verify that the installed CRDs serve `v1` for `externalsecrets.external-secrets.io`, `secretstores.external-secrets.io`, and `clustersecretstores.external-secrets.io`. Keep the controller and its CRDs in lockstep; mismatched controller/CRD versions can cause Kubernetes to reject the rendered resources or ESO reconciliation to fail.
 
 ```yaml
 secretStore:

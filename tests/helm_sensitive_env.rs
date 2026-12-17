@@ -1428,13 +1428,19 @@ fn hosted_ingress_isolates_admin_with_shared_and_separate_hostnames() {
             }
             let annotations = &ingress["metadata"]["annotations"];
             assert_eq!(
-                annotations["nginx.ingress.kubernetes.io/limit-rps"],
-                if management { "10" } else { "100" }
+                annotations["nginx.org/limit-req-rate"],
+                if management { "10r/s" } else { "100r/s" }
             );
             assert_eq!(
-                annotations["nginx.ingress.kubernetes.io/force-ssl-redirect"],
-                "true"
+                annotations["nginx.org/limit-req-burst"],
+                if management { "50" } else { "500" }
             );
+            assert_eq!(annotations["nginx.org/limit-req-no-delay"], "true");
+            assert_eq!(annotations["nginx.org/ssl-redirect"], "true");
+            assert_eq!(annotations["nginx.org/redirect-to-https"], "true");
+            if management {
+                assert_eq!(annotations["nginx.org/path-regex"], "case_insensitive");
+            }
             assert_eq!(
                 ingress["spec"]["tls"][0]["secretName"],
                 if management && !management_host.is_empty() {

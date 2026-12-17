@@ -76,12 +76,13 @@ helm upgrade --install hosted-sandbox-ingress ingress-nginx/ingress-nginx \
 
 The overlay supplies initial, operator-tunable per-IP edge budgets:
 
-- Public ingress: 100 requests/second, burst multiplier 5.
-- Management ingress: 10 requests/second, burst multiplier 5.
+- Public ingress: 100 requests/second, burst 500.
+- Management ingress: 10 requests/second, burst 50.
 
 These are starting values to tune for the deployment.
-Override the `nginx.ingress.kubernetes.io/limit-rps` and
-`nginx.ingress.kubernetes.io/limit-burst-multiplier` annotations on each ingress.
+Override `nginx.org/limit-req-rate` and `nginx.org/limit-req-burst` on each
+ingress. `nginx.org/limit-req-no-delay: "true"` serves requests within the burst
+without queuing them, matching the previous ingress-nginx behavior.
 Ingress limits are per controller replica and multiply when controllers scale;
 they are not a distributed cluster-wide quota. A shared global budget requires
 an upstream gateway with shared state. The overlay sets
