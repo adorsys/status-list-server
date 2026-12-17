@@ -768,6 +768,9 @@ jobs:
       # With if: always(), a skipped job counts as neither failure nor cancellation.
       # Only cargo-test-doc may skip (non-lib crates); anything else skipping fails here.
       - name: Fail if a required job was skipped
+        # When a prerequisite fails, GitHub skips its downstream jobs by design;
+        # the failure check below reports that root cause without a second error.
+        if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
@@ -788,7 +791,7 @@ jobs:
           echo "no required job was skipped."
 
       - name: Fail if any job failed or was cancelled
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
         run: |
           echo "One or more required jobs did not succeed -- see the results above."
           exit 1

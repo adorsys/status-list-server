@@ -18,6 +18,9 @@ jobs:
       - name: Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        # Metadata can be absent on otherwise valid bot PRs; unknown metadata must
+        # leave the PR for manual review without failing the required check.
+        continue-on-error: true
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
@@ -27,28 +30,33 @@ jobs:
         env:
           ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          METADATA_OUTCOME: ${{ steps.metadata.outcome }}
         run: |
           set -euo pipefail
           eligible=false
-          case "$ECOSYSTEM" in
-            github-actions)
-              reason="github-actions updates always need manual review"
-              ;;
-            *)
-              case "$UPDATE_TYPE" in
-                version-update:semver-patch|version-update:semver-minor)
-                  eligible=true
-                  reason="${UPDATE_TYPE#version-update:}"
-                  ;;
-                "")
-                  reason="fetch-metadata reported no update-type"
-                  ;;
-                *)
-                  reason="${UPDATE_TYPE#version-update:} needs manual review"
-                  ;;
-              esac
-              ;;
-          esac
+          if [ "$METADATA_OUTCOME" != "success" ]; then
+            reason="Dependabot metadata unavailable; manual review required"
+          else
+            case "$ECOSYSTEM" in
+              github-actions)
+                reason="github-actions updates always need manual review"
+                ;;
+              *)
+                case "$UPDATE_TYPE" in
+                  version-update:semver-patch|version-update:semver-minor)
+                    eligible=true
+                    reason="${UPDATE_TYPE#version-update:}"
+                    ;;
+                  "")
+                    reason="fetch-metadata reported no update-type"
+                    ;;
+                  *)
+                    reason="${UPDATE_TYPE#version-update:} needs manual review"
+                    ;;
+                esac
+                ;;
+            esac
+          fi
           echo "eligible=${eligible}" >> "$GITHUB_OUTPUT"
           echo "auto-merge eligible: ${eligible} (${reason})"
 
