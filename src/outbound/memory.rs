@@ -124,6 +124,10 @@ impl StatusListRepo for MemoryStatusLists {
         .await
     }
 
+    async fn is_deleted(&self, _id: &str) -> Result<bool, StatusListError> {
+        Ok(false)
+    }
+
     async fn create(&self, command: CreateStatusList) -> Result<(), StatusListError> {
         let snapshot_store = if command.initial_snapshot.is_some() {
             Some(self.require_snapshot()?.clone())

@@ -231,6 +231,10 @@ Redis is an optional runtime cache backend. Set `APP_CACHE__BACKEND=redis`, prov
 `APP_CACHE__HOST`, and configure `APP_CACHE__TLS=true` with a password in production.
 For Helm, source `APP_CACHE__PASSWORD` from `statuslist.secretEnv` and set
 `statuslist.networkPolicy.cacheEgress` when NetworkPolicy is enabled.
+Set `APP_CACHE__TTL` below 90 days (or to `0` to disable caching). This keeps every
+pre-retirement cache entry from outliving the minimum period before a retired list
+can be permanently deleted; direct GETs consult the deletion tombstone only for
+cached retired lists.
 
 Use a dedicated Redis ACL user scoped to `APP_CACHE__KEY_PREFIX`; do not share a broad
 write-capable Redis user with other applications. For the default prefix, create one with:
@@ -1073,6 +1077,25 @@ here; a test fails until it does.
 | `m20261105_000001_static_key_revocations` | Schema-compatible: an older release ignores the table, but rollback does not preserve revocation enforcement if an old registry file is restored | Keep the table and revocations; use a registry compatible with the older release that excludes revoked keys from active `keys`, then verify rejection | Current releases retain static key revocations across restarts and registry file restores |
 | `m20261109_000001_registry_coordination` | Schema-compatible: an older release ignores the lock and claims tables, but does not enforce cross-pod hosted/static serialization | Keep both tables; do not rely on cross-pod coordination until all pods run the new release | Current releases reserve admitted static identities and serialize registry reloads with hosted key writes |
 | `m20261123_000001_status_list_retirement` | **No, if any list is retired:** older releases ignore the timestamp, advertise retired lists and allow writes to them | Roll forward; keep the column and active-list counts | Existing lists start with `retired_at` null. Retired rows and their history remain readable; `recount` counts only active rows |
+| `m20261201_000001_status_list_id_registry` | **No, once any list has been deleted:** older releases ignore the registry and can reuse a deleted list ID | Keep the registry and tombstones; after rolling forward, check for IDs reused while running an older release with the query below | Existing lists are backfilled; tombstones remain permanent and block future publication under a deleted ID |
+
+#### Checking for list IDs reused after a rollback
+
+After rolling forward, run this against the SQL database to find IDs an older release reused:
+
+```sql
+SELECT r.list_id, r.issuer AS original_issuer, s.issuer AS current_issuer
+FROM status_list_id_registry r
+JOIN status_lists s ON s.list_id = r.list_id
+WHERE r.deleted_at IS NOT NULL;
+```
+
+If this returns a row, stop any older release still serving traffic and roll forward before
+continuing. The old release may have published a different list under the permanently deleted ID,
+so tokens that reference it may now resolve to that list. Preserve the tombstone and database rows;
+do not clear `deleted_at` or reuse the ID. Treat the result as an incident and reconcile the listed
+issuers and affected live tokens before resuming normal operations. If the original list must be
+recovered, follow the isolated-backup procedure under [list deletion](troubleshooting.md#status-list-retirement-and-deletion).
 
 ### Preparing existing management credentials
 
