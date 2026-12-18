@@ -302,7 +302,7 @@ fi
 if grep -q 'service.beta.kubernetes.io/aws-load-balancer' "${RENDER_TEMP}/rendered/default/status-list-server/templates/service.yaml"; then
   echo "ERROR: default render must not include AWS Service annotations"; exit 1
 fi
-if grep -qE 'cert-manager.io/cluster-issuer|nginx.ingress.kubernetes.io/(force-)?ssl-redirect' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
+if grep -qE 'cert-manager.io/cluster-issuer|nginx\.(ingress\.kubernetes\.io/(force-)?ssl-redirect|org/(ssl-redirect|redirect-to-https))' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
   echo "ERROR: default localhost Ingress must not force TLS or request cert-manager without tls hosts"; exit 1
 fi
 if grep -q '^  tls:' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
