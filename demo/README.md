@@ -109,6 +109,18 @@ uv run python generate-dev-cert.py
 This writes `tls.crt` and `tls.key` to the root of the repository; both are
 ignored by Git. Existing files are kept unless you pass `--force`.
 
+The workflows use fixed issuer identities that must be trusted before the
+server starts. Generate the local public-key registry fixture, also from the
+`demo` directory:
+
+```bash
+uv run python -c "from workflows.helpers.fixtures import write_registry_fixture; write_registry_fixture()"
+```
+
+This writes `demo/issuer-registry/issuers.yaml`, which is ignored by Git. The
+fixture contains public keys only. Its private keys are demo material and must
+never be used outside local development.
+
 Then start the server with in-memory storage from the root of the repository;
 no `.env` file or database is needed.
 
@@ -124,6 +136,7 @@ macOS or Linux (bash / zsh):
 ```bash
 APP_SERVER__CERT__STORE__CERTIFICATE_PATH=tls.crt \
 APP_SERVER__CERT__STORE__SIGNING_KEY_PATH=tls.key \
+APP_MANAGEMENT_AUTH__ISSUERS_FILE=demo/issuer-registry/issuers.yaml \
 APP_RATE_LIMIT__STRICT_BURST_SIZE=100 \
 cargo run
 ```
@@ -133,6 +146,7 @@ Windows (PowerShell):
 ```powershell
 $env:APP_SERVER__CERT__STORE__CERTIFICATE_PATH = "tls.crt"
 $env:APP_SERVER__CERT__STORE__SIGNING_KEY_PATH = "tls.key"
+$env:APP_MANAGEMENT_AUTH__ISSUERS_FILE = "demo/issuer-registry/issuers.yaml"
 $env:APP_RATE_LIMIT__STRICT_BURST_SIZE = "100"
 cargo run
 ```
@@ -142,8 +156,17 @@ Windows (cmd):
 ```bat
 set APP_SERVER__CERT__STORE__CERTIFICATE_PATH=tls.crt
 set APP_SERVER__CERT__STORE__SIGNING_KEY_PATH=tls.key
+set APP_MANAGEMENT_AUTH__ISSUERS_FILE=demo/issuer-registry/issuers.yaml
 set APP_RATE_LIMIT__STRICT_BURST_SIZE=100
 cargo run
+```
+
+To run the server with Docker Compose instead, mount the fixture with the
+issuer-registry override, from the `demo` directory:
+
+```bash
+ISSUER_REGISTRY_DIR="$PWD/issuer-registry" \
+  docker compose -f ../docker-compose.yml -f ../compose/issuer-registry.yml up -d --build
 ```
 
 If a workflow still fails with HTTP `429` where it expects `401`, restart the
@@ -163,8 +186,8 @@ running (see above), execute one from the `demo` directory:
 uv run python workflows/01-an-issuer-maintains-a-status-list.py
 ```
 
-Each script uses fresh random issuer names and status list IDs, so a run
-never depends on state left behind by an earlier one. An assertion failure exits
+Each script uses fresh random status list IDs, so a run never depends on
+state left behind by an earlier one. An assertion failure exits
 non-zero and names the failing script.
 
 To use an IDE instead, select the interpreter in `demo/.venv` as the Python
@@ -179,21 +202,6 @@ the pip fallback, then commit both:
 uv lock
 uv export --format requirements-txt -o requirements.txt
 ```
-
-## Issuer registry fixture
-
-The workflows use fixed issuer identities that must be trusted before the
-server starts. Generate the local public-key registry fixture, then mount it
-with the issuer-registry Compose override:
-
-```bash
-uv run python -c 'from workflows.helpers.fixtures import write_registry_fixture; write_registry_fixture()'
-ISSUER_REGISTRY_DIR="$PWD/issuer-registry" \
-  docker compose -f ../docker-compose.yml -f ../compose/issuer-registry.yml up -d --build
-```
-
-The fixture contains public keys only. Its private keys are demo material and
-must never be used outside local development.
 
 ## Admin issuer reads
 
