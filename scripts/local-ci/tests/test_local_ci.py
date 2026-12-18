@@ -146,7 +146,7 @@ exit 14
         self.stub("npm", """
 [[ "$*" == *'ci --prefix'* ]] || exit 90
 mkdir -p "$LOCAL_CI_TOOLS_ROOT/node/node_modules/.bin"
-printf '#!/bin/sh\\necho tombi 1.11.3\\n' > "$LOCAL_CI_TOOLS_ROOT/node/node_modules/.bin/tombi"
+printf '#!/bin/sh\\necho tombi 1.11.4\\n' > "$LOCAL_CI_TOOLS_ROOT/node/node_modules/.bin/tombi"
 chmod +x "$LOCAL_CI_TOOLS_ROOT/node/node_modules/.bin/tombi"
 """)
         result = self.shell('install_node_bin tombi "$TOMBI_VERSION"')
@@ -400,8 +400,8 @@ done
             self.assertIn(reference, workflow + helm_checks + deny)
         self.assertEqual(pins['DENY_VERSION'], '0.21.0')
         self.assertEqual(pins['TRIVY_VERSION'], '0.70.0')
-        self.assertEqual(pins['TOMBI_VERSION'], '1.11.3')
-        self.assertEqual(pins['MARKDOWNLINT_VERSION'], '0.24.0')
+        self.assertEqual(pins['TOMBI_VERSION'], '1.11.4')
+        self.assertEqual(pins['MARKDOWNLINT_VERSION'], '0.24.2')
         self.assertIn(pins['KUBE_LINTER_VERSION'], helm_checks)
         self.assertTrue(pins['TRIVY_IMAGE'].startswith('aquasec/trivy:' + pins['TRIVY_VERSION'] + '@sha256:'))
 
