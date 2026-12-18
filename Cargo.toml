@@ -70,12 +70,12 @@ inherits = "dev"
 opt-level = 1
 
 [dependencies]
-tokio = { version = "1.53", features = ["full"] }
+tokio = { version = "1.54", features = ["full"] }
 async-trait = "0.1"
 arc-swap = "1.9"
-notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9.0", default-features = false, features = ["macos_fsevent"] }
 
-hyper = "1.12"
+hyper = "1.13"
 hyper-util = "0.1"
 reqwest = { version = "0.13", features = ["form", "json", "query"] }
 tower = "0.5"
@@ -97,18 +97,18 @@ instant-acme = { version = "0.8", optional = true }
 rustls = "0.23"
 webpki = { package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"] }
 webpki-roots = { version = "1", optional = true }
-rustls-pki-types = "1.15"
+rustls-pki-types = "1.16"
 secrecy = { version = "0.10", features = ["serde"] }
 rcgen = { version = "0.14", features = ["pem"], optional = true }
-jsonwebtoken = { version = "11.1", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12.0", features = ["aws_lc_rs"] }
 sha2 = "0.11"
 hex = "0.4"
 
 serde_json = "1.0"
-serde-saphyr = "2.0"
+serde-saphyr = "3.1"
 serde-aux = { version = "4.7", default-features = false }
 serde = { version = "1.0", features = ["derive", "rc"] }
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 
 config = "0.15"
 dotenvy = "0.15"
@@ -128,13 +128,13 @@ metrics-process = { version = "2.4", default-features = false }
 thiserror = "2.0"
 color-eyre = "0.6"
 
-uuid = { version = "1.28", features = ["serde", "v4", "v7"] }
+uuid = { version = "1.29", features = ["serde", "v4", "v7"] }
 base64 = "0.23"
 time = { version = "0.3", features = ["formatting", "macros"] }
 base64url = "0.1"
 flate2 = "1.1"
 x509-parser = "0.18"
-public-suffix = { version = "0.1", optional = true }
+public-suffix = { version = "0.2", optional = true }
 croner = { version = "5", default-features = false, features = ["jiff", "std"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 url = { version = "2.5", features = ["serde"] }
@@ -172,11 +172,11 @@ features = ["default-https-client", "rt-tokio"]
 optional = true
 
 [dependencies.google-cloud-secretmanager-v1]
-version = "1"
+version = "2"
 optional = true
 
 [dependencies.google-cloud-auth]
-version = "1.16"
+version = "1.20"
 optional = true
 
 [dependencies.azure_security_keyvault_secrets]
@@ -192,7 +192,7 @@ version = "1"
 optional = true
 
 [dependencies.redis]
-version = "1.7"
+version = "1.8"
 features = ["connection-manager", "tokio-rustls-comp"]
 optional = true
 
@@ -200,7 +200,7 @@ optional = true
 rcgen = { version = "0.14", features = ["pem", "aws_lc_rs"] }
 wiremock = "0.6"
 tempfile = "3"
-tokio = { version = "1.53", features = ["test-util"] }
+tokio = { version = "1.54", features = ["test-util"] }
 
 [dev-dependencies.sea-orm]
 version = "2.0"
@@ -208,11 +208,11 @@ default-features = false
 features = ["macros", "mock", "runtime-tokio-rustls", "with-json"]
 
 [dev-dependencies.testcontainers-modules]
-version = "0.15"
+version = "0.16"
 features = ["hashicorp_vault", "http_wait", "mysql", "postgres"]
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-tikv-jemallocator = "0.7"
+tikv-jemallocator = "0.8"
 
 [[bin]]
 name = "status-list-server"
