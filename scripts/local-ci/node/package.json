@@ -2,7 +2,7 @@
   "name": "status-list-local-ci-tools",
   "private": true,
   "dependencies": {
-    "markdownlint-cli2": "0.24.0",
-    "tombi": "1.11.3"
+    "markdownlint-cli2": "0.24.2",
+    "tombi": "1.11.4"
   }
 }
