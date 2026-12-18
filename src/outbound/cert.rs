@@ -1229,7 +1229,8 @@ mod tests {
             now - time::Duration::days(1),
             Some(&root_issuer),
         );
-        let p256 = rcgen::KeyPair::generate().expect("generate P-256 key");
+        let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .expect("generate P-256 key");
         let p384 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)
             .expect("generate P-384 key");
         let p521 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P521_SHA512)

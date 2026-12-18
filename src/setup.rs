@@ -2465,7 +2465,7 @@ mod general_tests {
 
         #[tokio::test]
         async fn list_quota_delete_checks_confirmation_retention_and_configured_window() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let startable = Startable::new().await;
             let (dir, database) = database_file();
             let snapshot_retention_secs = 180 * 24 * 60 * 60;
@@ -2598,7 +2598,7 @@ mod general_tests {
                 runners::AsyncRunner,
             };
 
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let redis = GenericImage::new("redis", "8.10-alpine")
                 .with_exposed_port(6379.tcp())
                 .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
