@@ -2033,7 +2033,7 @@ pub(crate) mod tests {
         hs_header.alg = Algorithm::HS256;
         let hs_token = sign_claims_with_header(
             claims.clone(),
-            &EncodingKey::from_secret(b"test-secret"),
+            &EncodingKey::from_secret(b"test-secret").unwrap(),
             hs_header,
         );
 
@@ -2275,7 +2275,7 @@ pub(crate) mod tests {
             "disallowed alg",
             sign_claims_with_header(
                 valid.clone(),
-                &EncodingKey::from_secret(b"attacker"),
+                &EncodingKey::from_secret(b"attacker").unwrap(),
                 hs_header,
             ),
         ));
@@ -2526,7 +2526,7 @@ pub(crate) mod tests {
         header.typ = Some(typ.into());
         header.kid = Some("test-key".into());
         let secret = if algorithm == Algorithm::HS256 {
-            EncodingKey::from_secret(b"not-an-admin-key")
+            EncodingKey::from_secret(b"not-an-admin-key").unwrap()
         } else {
             EncodingKey::from_ec_pem(test_ec_private_pem().as_bytes()).unwrap()
         };

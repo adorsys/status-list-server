@@ -1158,7 +1158,8 @@ mod tests {
                 jsonwebtoken::encode(
                     &header,
                     &serde_json::json!({"iss":"issuer-a","iat":now,"exp":now+300}),
-                    &jsonwebtoken::EncodingKey::from_secret(&serde_json::to_vec(&public).unwrap()),
+                    &jsonwebtoken::EncodingKey::from_secret(&serde_json::to_vec(&public).unwrap())
+                        .unwrap(),
                 )
                 .unwrap()
             );
