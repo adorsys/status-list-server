@@ -12,7 +12,7 @@ statuslist:
       enabled: true
       annotations:
         # Same limit as the public Ingress; nginx's 1m default rejects large lists with 413.
-        nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+        nginx.org/client-max-body-size: "10m"
   env:
     APP_ENV: "production"
     # The AWS production audience; other deployments must set their own.

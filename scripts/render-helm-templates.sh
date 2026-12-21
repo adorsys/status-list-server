@@ -302,7 +302,7 @@ fi
 if grep -q 'service.beta.kubernetes.io/aws-load-balancer' "${RENDER_TEMP}/rendered/default/status-list-server/templates/service.yaml"; then
   echo "ERROR: default render must not include AWS Service annotations"; exit 1
 fi
-if grep -qE 'cert-manager.io/cluster-issuer|nginx.ingress.kubernetes.io/(force-)?ssl-redirect' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
+if grep -qE 'cert-manager.io/cluster-issuer|nginx\.(ingress\.kubernetes\.io/(force-)?ssl-redirect|org/(ssl-redirect|redirect-to-https))' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
   echo "ERROR: default localhost Ingress must not force TLS or request cert-manager without tls hosts"; exit 1
 fi
 if grep -q '^  tls:' "${RENDER_TEMP}/rendered/default/status-list-server/templates/ingress.yaml"; then
@@ -314,6 +314,13 @@ if ! grep -q '^  tls:' "${RENDER_TEMP}/rendered/tls-secret-default-host/status-l
 fi
 if ! grep -q '    - "localhost"' "${RENDER_TEMP}/rendered/tls-secret-default-host/status-list-server/templates/ingress.yaml"; then
   echo "ERROR: explicit ingress TLS secretName must default tls.hosts to the rendered ingress host"; exit 1
+fi
+helm template status-list-server "$CHART_DIR" --set-string global.domain=example.org --set-string statuslist.ingress.tls.secretName=statuslist-tls --output-dir "${RENDER_TEMP}/rendered/tls-global-domain"
+if ! grep -q -- '- "statuslist.example.org"' "${RENDER_TEMP}/rendered/tls-global-domain/status-list-server/templates/ingress.yaml"; then
+  echo "ERROR: empty tls.hosts with global.domain must default to the exact statuslist.<domain> host"; exit 1
+fi
+if grep -qE '\*\.|[^a-z0-9.-]example\.org"' "${RENDER_TEMP}/rendered/tls-global-domain/status-list-server/templates/ingress.yaml"; then
+  echo "ERROR: default TLS hosts must not be wildcards"; exit 1
 fi
 if grep -qE 'APP_SERVER__CERT__(EMAIL|ORGANIZATION)' "${RENDER_TEMP}/rendered/default/status-list-server/templates/deployment.yaml"; then
   echo "ERROR: default render must not inject blank certificate identity env vars"; exit 1
@@ -794,6 +801,15 @@ if ! echo "$MGMT_INGRESS" | grep -qE '^\s+number: 8001\s*$'; then
   echo "ERROR: management Ingress backend must target the management port (8001)"; exit 1
 fi
 
+if ! echo "$INGRESSES" | awk '/status-list-server-ingress/{f=1} f{print}' | grep -q 'nginx.org/mergeable-ingress-type: master'; then
+  echo "ERROR: a shared management host must render the public Ingress as a mergeable master"; exit 1
+fi
+if ! echo "$INGRESSES" | awk '/status-list-server-ingress/{f=1} f{print}' | grep -q 'path:'; then
+  echo "ERROR: the mergeable master must not carry paths"; exit 1
+fi
+if ! echo "$MGMT_INGRESS" | grep -q 'nginx.org/mergeable-ingress-type: minion'; then
+  echo "ERROR: a shared management host must render the management Ingress as a minion"; exit 1
+fi
 if ! helm template status-list-server "$CHART_DIR" --set statuslist.ingress.management.enabled=true 2>/dev/null \
     | awk '/management-ingress/{f=1} f{print} f&&/^---$/{exit}' | grep -q 'host: localhost'; then
   echo "ERROR: management Ingress must default to the shared public hostname"; exit 1
@@ -802,11 +818,21 @@ if ! helm template status-list-server "$CHART_DIR" --set statuslist.ingress.mana
     | awk '/management-ingress/{f=1} f{print} f&&/^---$/{exit}' | grep -q 'host: mgmt.example.com'; then
   echo "ERROR: management Ingress must honor a separate hostname"; exit 1
 fi
+if helm template status-list-server "$CHART_DIR" \
+    --set statuslist.ingress.management.enabled=true \
+    --set statuslist.ingress.management.hostname=mgmt.example.com \
+    --set statuslist.ingress.tls.secretName=my-tls >/dev/null 2>&1; then
+  echo "ERROR: a separate management hostname without its own TLS secret must fail the render"; exit 1
+fi
 MGMT_TLS=$(helm template status-list-server "$CHART_DIR" \
   --set statuslist.ingress.management.enabled=true \
   --set statuslist.ingress.management.hostname=mgmt.example.com \
-  --set statuslist.ingress.tls.secretName=my-tls 2>/dev/null \
+  --set statuslist.ingress.tls.secretName=my-tls \
+  --set statuslist.ingress.management.tls.secretName=my-management-tls 2>/dev/null \
   | awk '/management-ingress/{f=1} f{print} f&&/^---$/{exit}')
+if echo "$MGMT_TLS" | grep -q 'nginx.org/mergeable-ingress-type'; then
+  echo "ERROR: a separate management host must render a plain Ingress, not a minion"; exit 1
+fi
 if ! echo "$MGMT_TLS" | grep -q -- '- "mgmt.example.com"'; then
   echo "ERROR: management Ingress TLS hosts must target the management hostname"; exit 1
 fi
@@ -979,3 +1005,20 @@ if helm template status-list-server "$CHART_DIR" \
   | grep -q -- '-alerting'; then
   echo "ERROR: email without smtpPassword/dmsWebhookUrl must not render an empty alerting Secret"; exit 1
 fi
+
+# Every rendered overlay must stay on the migrated API and annotation surface.
+for render in "${RENDER_TEMP}"/rendered/*/status-list-server/templates; do
+  overlay=$(basename "$(dirname "$(dirname "$render")")")
+  for file in ingress.yaml external-secrets.yaml secret-store.yaml; do
+    [ -f "${render}/${file}" ] || continue
+    if grep -q 'nginx.ingress.kubernetes.io/' "${render}/${file}"; then
+      echo "ERROR: ${overlay}/${file} still uses nginx.ingress.kubernetes.io annotations"; exit 1
+    fi
+    if grep -q 'external-secrets.io/v1beta1' "${render}/${file}"; then
+      echo "ERROR: ${overlay}/${file} still renders external-secrets.io/v1beta1"; exit 1
+    fi
+    if grep -qE '^\s+- "\*\.' "${render}/${file}"; then
+      echo "ERROR: ${overlay}/${file} still renders a wildcard TLS host"; exit 1
+    fi
+  done
+done
