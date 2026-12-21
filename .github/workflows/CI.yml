@@ -332,7 +332,7 @@ jobs:
           version: v4.2.4
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           # Same pin as the coverage job below, so both run the same test harness.
           tool: nextest@0.9.101
@@ -416,7 +416,7 @@ jobs:
           cache: false
 
       - name: Install cargo-machete
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-machete@0.9.2
 
@@ -440,7 +440,7 @@ jobs:
           cache: false
 
       - name: Install cargo-vet
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-vet@0.10.2
 
@@ -461,7 +461,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Typos
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: typos-cli@1.49.0
 
@@ -479,7 +479,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Taplo
-        uses: tombi-toml/setup-tombi@8db5783a902890d78c51007afcc16036e02c9f76 # v1.11.4
+        uses: tombi-toml/setup-tombi@8b065414db3c89093b6300c6910167ffe30cd621 # v1.12.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -693,7 +693,7 @@ jobs:
           cache-shared-key: "coverage"
 
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           # Bump these together: llvm-cov and nextest share a test-runner interface.
           tool: cargo-llvm-cov@0.6.16,nextest@0.9.101
