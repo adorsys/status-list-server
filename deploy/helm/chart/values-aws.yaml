@@ -11,14 +11,10 @@ statuslist:
     type: ClusterIP
     annotations: {}
   ingress:
-    externalDnsHostname: statuslist.eudi-adorsys.com
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
       nginx.org/ssl-redirect: "true"
-      nginx.org/redirect-to-https: "true"
     tls:
-      hosts:
-        - statuslist.eudi-adorsys.com
       secretName: statuslist-tls
   env:
     APP_SERVER__CERT__EMAIL: "info@adorsys.com"

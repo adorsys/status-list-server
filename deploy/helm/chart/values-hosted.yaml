@@ -12,7 +12,6 @@ statuslist:
     externalDnsHostname: ""
     annotations:
       nginx.org/ssl-redirect: "true"
-      nginx.org/redirect-to-https: "true"
       nginx.org/limit-req-rate: "100r/s"
       nginx.org/limit-req-burst: "500"
       nginx.org/limit-req-no-delay: "true"
@@ -22,9 +21,9 @@ statuslist:
       enabled: true
       hostname: ""
       annotations:
-        nginx.org/ssl-redirect: "true"
-        nginx.org/redirect-to-https: "true"
         nginx.org/client-max-body-size: "2m"
+        # ssl-redirect stays on the public Ingress: on a shared host the
+        # management Ingress is a minion and the controller ignores redirects there.
         nginx.org/limit-req-rate: "10r/s"
         nginx.org/limit-req-burst: "50"
         nginx.org/limit-req-no-delay: "true"

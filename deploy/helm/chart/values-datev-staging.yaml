@@ -20,10 +20,12 @@ statuslist:
     # absorbs the peaks above it.
     APP_RATE_LIMIT__ADMIN_BURST_SIZE: "300"
     APP_RATE_LIMIT__ADMIN_PERIOD_SECS: "1"
-    # The shared nginx controller replaces X-Forwarded-For with the client
-    # address the NLB preserves, so the rightmost untrusted entry is the client.
-    # That holds while its use-forwarded-headers and enable-real-ip stay off:
-    # either one makes it forward an address the client chose.
+    # The F5 NGINX Ingress Controller appends the client address to
+    # X-Forwarded-For, so the rightmost untrusted entry is the client. That holds
+    # while the controller Service uses externalTrafficPolicy: Local, so NGINX sees
+    # the real client address. With Cluster the client is SNATed to a node IP
+    # inside the trusted subnets and the lookup would fall through to an entry the
+    # client wrote itself.
     APP_RATE_LIMIT__CLIENT_IP_SOURCE: "rightmost_x_forwarded_for"
     # The private node subnets the VPC CNI assigns pod addresses from, the
     # controller pods' included. Trusting them is only safe while the policy
@@ -46,18 +48,16 @@ statuslist:
             kubernetes.io/metadata.name: ingress-nginx
         podSelector:
           matchLabels:
-            app.kubernetes.io/name: ingress-nginx
-            app.kubernetes.io/component: controller
-            app.kubernetes.io/instance: ingress-nginx
+            app.kubernetes.io/name: nginx-ingress
+            app.kubernetes.io/instance: nginx-ingress
     managementIngress:
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: ingress-nginx
         podSelector:
           matchLabels:
-            app.kubernetes.io/name: ingress-nginx
-            app.kubernetes.io/component: controller
-            app.kubernetes.io/instance: ingress-nginx
+            app.kubernetes.io/name: nginx-ingress
+            app.kubernetes.io/instance: nginx-ingress
     adminIngress:
       # The portal server and its reminders CronJob call the admin API; its
       # migration job does not.

@@ -10,7 +10,6 @@ statuslist:
       # Without this, issuer writes reach the public listener and get 404.
       # Shared hostname: the edge routes management paths by regex.
       enabled: true
-      hostname: statuslist.eudi-adorsys.com
       annotations:
         # Same limit as the public Ingress; nginx's 1m default rejects large lists with 413.
         nginx.org/client-max-body-size: "10m"

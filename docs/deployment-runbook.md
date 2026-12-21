@@ -284,7 +284,7 @@ Use `helm upgrade --install` rather than `helm install` so the same command both
 `values.yaml` ships with Ingress enabled, a neutral `localhost` host, and no TLS/cert-manager redirect annotations. For your own public deployment:
 
 - Set `global.domain` to derive the exact `statuslist.<global.domain>` host for ingress and TLS, or set `statuslist.ingress.externalDnsHostname` and `statuslist.ingress.tls.hosts` explicitly.
-- Ensure your Ingress controller (e.g. ingress-nginx) and certificate issuer (e.g. cert-manager) actually exist in your cluster, then add TLS/cert-manager annotations such as `cert-manager.io/cluster-issuer` and nginx SSL redirects in your environment overlay.
+- Ensure your Ingress controller (e.g. the F5 NGINX Ingress Controller) and certificate issuer (e.g. cert-manager) actually exist in your cluster, then add TLS/cert-manager annotations such as `cert-manager.io/cluster-issuer` and `nginx.org/ssl-redirect` in your environment overlay.
 - Or set `statuslist.ingress.enabled=false` and expose the `ClusterIP` Service another way (NodePort, port-forward, or a LoadBalancer).
 
 The AWS overlay shows the Ingress + cert-manager path explicitly. Direct AWS NLB exposure lives in `values-aws-nlb.yaml` and disables Ingress so the two public paths are not active at the same time.
@@ -1118,7 +1118,7 @@ existing `statuslist` namespace.
 `values-fscert.yaml` selects the `fscert` image. The last overlay,
 [`values-datev-staging.yaml`](../deploy/helm/chart/values-datev-staging.yaml),
 holds the release's settings and runs it on the hosted profile, behind the
-shared ingress-nginx controller as its edge; see
+shared F5 NGINX Ingress Controller as its edge; see
 [hosted profile on an existing release](hosted-sandbox.md#hosted-profile-on-an-existing-release).
 It runs one application replica on the in-memory cache, which is local to that
 pod, so status updates invalidate the cache used by subsequent reads. Its
@@ -1217,7 +1217,24 @@ its private key through the infrastructure change process once no deployment use
 
 Before deploying this chart to either EKS or Datev, verify that the installed
 ESO CRDs serve `external-secrets.io/v1` for ExternalSecret and SecretStore.
-The chart renders both resources with that API version.
+The chart renders both resources with that API version. The minimum ESO release
+is v0.16.1: v0.16.0 added `v1` but had an install bug. The chart only uses
+fields that are identical in `v1beta1` and `v1` (`refreshInterval`,
+`creationPolicy`, `secretStoreRef` and the provider config), so the CRD upgrade
+is the only requirement.
+
+Keep `crds.unsafeServeV1Beta1: true` in the platform until every release has a
+successful revision on this chart. Once `v1beta1` is no longer served:
+
+- Helm cannot upgrade a release whose stored manifest still holds `v1beta1`
+  objects.
+- A rollback to any revision from before this change fails, including the
+  automatic rollback that `--rollback-on-failure` triggers.
+
+So remove the flag only after every release (EKS and Datev) has upgraded
+successfully, and treat rollbacks to earlier revisions as unsupported from then
+on. `helm-mapkubeapis` can repair a release, but its default map has no ESO
+entries: it needs a custom `--mapfile`, and it only rewrites the latest revision.
 
 Before triggering a tagged release, provide the `status-list-server-issuers`
 ConfigMap in `statuslist`. The workflow checks for an enabled admin principal
@@ -1564,6 +1581,10 @@ statuslist:
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: nginx-ingress
+            app.kubernetes.io/instance: nginx-ingress
     adminIngress:
       - namespaceSelector:
           matchLabels:
