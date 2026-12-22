@@ -24,7 +24,7 @@ The rest of this section, [edge configuration](#edge-configuration), and
 
 Before installation, provide:
 
-- An ingress-nginx controller and a NetworkPolicy-enforcing CNI.
+- An F5 NGINX Ingress Controller and a NetworkPolicy-enforcing CNI.
 - Prometheus Operator CRDs, with discovery labels matching `serviceMonitor.labels`
   and `prometheusRule.labels` in your monitoring installation.
 - A sandbox-only issuer registry ConfigMap, default name `sandbox-issuers`, with
@@ -47,56 +47,59 @@ No deployed ADORSYS hostname is supplied.
 
 ## Edge configuration
 
-Apply `deploy/helm/ingress-nginx-hosted.yaml` to a **dedicated ingress-nginx
-controller**. It is not an application chart values file. The profile uses
-IngressClass `hosted-sandbox`; install the controller as release
-`hosted-sandbox-ingress` in namespace `ingress-nginx-hosted` to match the
-application NetworkPolicy selectors, or override those selectors for your
-deployment. The controller values set a distinct controller class and leader
-election ID so the shared nginx controller does not claim these Ingresses.
-For the supported direct-edge topology, the profile disables
-incoming forwarded-header trust and full-chain appending, so nginx overwrites
-`X-Forwarded-For` with its connection-derived client address. It also configures
-rate-limit rejections as HTTP 429 and preserves source addresses with
-`externalTrafficPolicy: Local`.
+Apply `deploy/helm/nginx-ingress-hosted.yaml` to a **dedicated F5 NGINX Ingress
+Controller** (`nginx/kubernetes-ingress`). It is not an application chart
+values file. The profile uses IngressClass `hosted-sandbox`; install the
+controller as release `hosted-sandbox-ingress` in namespace
+`ingress-nginx-hosted` to match the application NetworkPolicy selectors, or
+override those selectors for your deployment. The controller values create the
+IngressClass for this controller, keep it non-default, and disable custom
+resources and snippets.
+
+For the direct-edge topology, the controller Service uses
+`externalTrafficPolicy: Local` so NGINX sees the real client address, and the
+controller appends that address to `X-Forwarded-For`. The profile sets
+`APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for`, so the server keys
+limits on the rightmost untrusted entry. Set `APP_RATE_LIMIT__TRUSTED_PROXIES`
+to the controller pods' addresses or CIDR; without it, the chart refuses to
+render and production refuses to start.
 
 Do not apply this to a shared controller without assessing its other users.
-A CDN or HTTP proxy in front of nginx needs a separately reviewed trusted-proxy
-configuration; do not enable forwarded-header trust for arbitrary peers. See the
-[ingress-nginx configuration reference](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/configmap/).
+A CDN or HTTP proxy in front of NGINX needs a separately reviewed trusted-proxy
+configuration; do not trust forwarded addresses from arbitrary peers.
 
-For a chart-based controller installation, use the matching release and namespace:
+For a chart-based controller installation, use chart 2.9.2 or later (controller
+5.8.2 or later), the matching release, and the same namespace:
 
 ```bash
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
-helm upgrade --install hosted-sandbox-ingress ingress-nginx/ingress-nginx \
+helm repo add nginx-stable https://helm.nginx.com/stable
+helm upgrade --install hosted-sandbox-ingress nginx-stable/nginx-ingress \
+  --version 2.9.2 \
   --namespace ingress-nginx-hosted --create-namespace \
-  -f deploy/helm/ingress-nginx-hosted.yaml
+  --skip-crds \
+  -f deploy/helm/nginx-ingress-hosted.yaml
 ```
 
 The overlay supplies initial, operator-tunable per-IP edge budgets:
 
-- Public ingress: 100 requests/second, burst multiplier 5.
-- Management ingress: 10 requests/second, burst multiplier 5.
+- Public ingress: 100 requests/second, burst 500.
+- Management ingress: 10 requests/second, burst 50.
 
 These are starting values to tune for the deployment.
-Override the `nginx.ingress.kubernetes.io/limit-rps` and
-`nginx.ingress.kubernetes.io/limit-burst-multiplier` annotations on each ingress.
-Ingress limits are per controller replica and multiply when controllers scale;
-they are not a distributed cluster-wide quota. A shared global budget requires
-an upstream gateway with shared state. The overlay sets
-`APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for`, so the server's
-limits key on the client address from the controller's overwritten
-`X-Forwarded-For`. That needs `APP_RATE_LIMIT__TRUSTED_PROXIES` to list the
-controller pods' addresses or CIDR; without it, the chart refuses to render
-and production refuses to start. The server's public-read budget, a burst of
-1,000 then one request every 5 ms per client, sits above the edge's per-client
-100 requests/second, so the edge limit is the one clients hit. The admin
-listener has its own per-client budget, configured with
+Override `nginx.org/limit-req-rate` and `nginx.org/limit-req-burst` on each
+ingress. `nginx.org/limit-req-no-delay: "true"` serves requests within the burst
+without queuing them, and rejected requests use the controller's default
+HTTP 429 status (`nginx.org/limit-req-reject-code`). Ingress limits are per
+controller replica and multiply when controllers scale; they are not a
+distributed cluster-wide quota. A shared global budget requires an upstream
+gateway with shared state. The server's public-read budget, a burst of 1,000
+then one request every 5 ms per client, sits above the edge's per-client 100
+requests/second, so the edge limit is the one clients hit. The admin listener
+has its own per-client budget, configured with
 `APP_RATE_LIMIT__ADMIN_*`. The NetworkPolicy and admin authentication also
 bound that listener.
 See the
-[ingress-nginx rate-limit semantics](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#rate-limiting).
+[F5 NGINX Ingress Controller annotation reference](https://docs.f5.com/nginx-ingress-controller/configuration/ingress-resources/advanced-configuration-with-annotations).
 
 ## Installation
 
@@ -134,13 +137,13 @@ Keep the runtime environment `production`: the sandbox still needs production
 security validation, including a nonempty management audience. `server.profile`
 selects `hosted`; the environment does not select the trust domain.
 
-By default both ingress resources use one hostname and IngressClass
-`hosted-sandbox`. Management paths for
-`statuses`, `allocations`, and `credentials` route to the management Service port;
-public reads route to the public Service. To use a separate management origin,
-set `statuslist.ingress.management.hostname` and its `tls.secretName` to a Secret
-covering that hostname. Neither ingress routes to admin. NetworkPolicy applies
-to pod target ports, not Service port numbers.
+By default all hosted ingress resources share one hostname and IngressClass
+`hosted-sandbox`. Management paths for `statuses`, `allocations`, and
+`credentials` route to the management Service port; public reads route to the
+public Service. To use a separate management origin, set
+`statuslist.ingress.management.hostname` and its `tls.secretName` to a Secret
+covering that hostname. No ingress routes to admin. NetworkPolicy applies to pod
+target ports, not Service port numbers.
 
 ## Hosted profile on an existing release
 
@@ -166,14 +169,13 @@ Add these to the release's last site overlay, as
 - `APP_RATE_LIMIT__CLIENT_IP_SOURCE=rightmost_x_forwarded_for` and
   `APP_RATE_LIMIT__TRUSTED_PROXIES` set to the edge pods' address range. The
   hosted profile refuses to render behind an ingress with `connect_info`, and
-  with the management ingress or gateway on, without trusted proxies. The edge
-  must replace `X-Forwarded-For` rather than append to it, which ingress-nginx
-  does by default. With `use-forwarded-headers` or `enable-real-ip` on, it
-  forwards the address in the client's own header instead, trusting every peer
-  unless `proxy-real-ip-cidr` names the load balancers, so each client could
-  pick its own rate-limit bucket. On a shared controller, these settings apply
-  to every release behind it. Over `values-production.yaml`, also restore the
-  default `APP_RATE_LIMIT__PERMISSIVE_*` values, which that overlay lifts for
+  with the management ingress or gateway on, without trusted proxies. The F5
+  NGINX Ingress Controller appends the source address to `X-Forwarded-For`;
+  keep its Service `externalTrafficPolicy: Local` so that address is the
+  client, and list only the controller pods as trusted proxies. On a shared
+  controller, these settings apply to every release behind it. Over
+  `values-production.yaml`, also restore the default
+  `APP_RATE_LIMIT__PERMISSIVE_*` values, which that overlay lifts for
   `connect_info`. For Envoy Gateway, `values-envoy-gateway.yaml` sets all three
   and admits only the Envoy proxies to the public and management ports.
 - Distinct management and admin audiences. A release that already has both
@@ -272,7 +274,10 @@ other labels. Dedicated releases that still run `sandbox-portal` with
 `app.kubernetes.io/name: sandbox-portal-backend` must keep their existing
 `adminIngress` selector as a site override. Keep any portal workload that does not call the admin API out of
 the selector. Public and management ports admit only the
-selected `hosted-sandbox-ingress` controller pods in `ingress-nginx-hosted`.
+selected `hosted-sandbox-ingress` controller pods
+(`app.kubernetes.io/name: nginx-ingress` and
+`app.kubernetes.io/instance: hosted-sandbox-ingress`) in
+`ingress-nginx-hosted`.
 NetworkPolicy permissions are additive: audit
 other policies selecting these pods for broader grants. Enabling policy without
 a CNI that enforces it does not establish isolation.

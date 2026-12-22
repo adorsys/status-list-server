@@ -1,0 +1,12 @@
+# Values for a dedicated F5 NGINX Ingress Controller (nginx/kubernetes-ingress),
+# not the application chart. Direct edge topology: preserve the client address.
+controller:
+  ingressClass:
+    name: hosted-sandbox
+    create: true
+    setAsDefaultIngress: false
+  enableCustomResources: false
+  enableSnippets: false
+  enableConfigSafety: true
+  service:
+    externalTrafficPolicy: Local
