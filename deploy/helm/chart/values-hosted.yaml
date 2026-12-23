@@ -69,7 +69,7 @@ statuslist:
             kubernetes.io/metadata.name: ingress-nginx-hosted
         podSelector:
           matchLabels:
-            app.kubernetes.io/component: controller
+            app.kubernetes.io/name: nginx-ingress
             app.kubernetes.io/instance: hosted-sandbox-ingress
     managementIngress:
       - namespaceSelector:
@@ -77,7 +77,7 @@ statuslist:
             kubernetes.io/metadata.name: ingress-nginx-hosted
         podSelector:
           matchLabels:
-            app.kubernetes.io/component: controller
+            app.kubernetes.io/name: nginx-ingress
             app.kubernetes.io/instance: hosted-sandbox-ingress
     adminIngress:
       # The portal server and its reminders CronJob; its migration job calls no admin route.

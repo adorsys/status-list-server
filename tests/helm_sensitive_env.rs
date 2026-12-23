@@ -1472,6 +1472,13 @@ fn hosted_ingress_isolates_admin_with_shared_and_separate_hostnames() {
 
 #[test]
 fn hosted_policy_scopes_admin_and_conditionally_allows_prometheus() {
+    let edge = serde_json::json!([{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx-hosted"}},
+        "podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "nginx-ingress",
+            "app.kubernetes.io/instance": "hosted-sandbox-ingress"
+        }}
+    }]);
     for monitor in ["true", "false"] {
         let Some(rendered) = render_helm(&[
             "-f",
@@ -1515,16 +1522,8 @@ fn hosted_policy_scopes_admin_and_conditionally_allows_prometheus() {
                 .find(|rule| rule["ports"][0]["port"] == port)
                 .unwrap();
             assert_eq!(
-                rule["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"],
-                "ingress-nginx-hosted"
-            );
-            assert_eq!(
-                rule["from"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/component"],
-                "controller"
-            );
-            assert_eq!(
-                rule["from"][0]["podSelector"]["matchLabels"]["app.kubernetes.io/instance"],
-                "hosted-sandbox-ingress"
+                rule["from"], edge,
+                "port {port} must admit only the hosted edge pods"
             );
         }
         let deployment = documents
@@ -1539,34 +1538,17 @@ fn hosted_policy_scopes_admin_and_conditionally_allows_prometheus() {
 }
 
 #[test]
-fn hosted_edge_overwrites_untrusted_forwarded_headers() {
+fn hosted_edge_uses_f5_nginx_ingress_controller() {
     let controller: serde_json::Value =
-        serde_saphyr::from_str(include_str!("../deploy/helm/ingress-nginx-hosted.yaml")).unwrap();
-    for key in [
-        "use-forwarded-headers",
-        "compute-full-forwarded-for",
-        "enable-real-ip",
-        "use-proxy-protocol",
-    ] {
-        assert_eq!(controller["controller"]["config"][key], "false");
-    }
-    assert_eq!(
-        controller["controller"]["service"]["externalTrafficPolicy"],
-        "Local"
-    );
-    assert_eq!(controller["controller"]["ingressClass"], "hosted-sandbox");
-    assert_eq!(
-        controller["controller"]["ingressClassResource"]["name"],
-        "hosted-sandbox"
-    );
-    assert_eq!(
-        controller["controller"]["ingressClassResource"]["default"],
-        false
-    );
-    assert_eq!(
-        controller["controller"]["ingressClassResource"]["controllerValue"],
-        "k8s.io/hosted-sandbox-ingress-nginx"
-    );
+        serde_saphyr::from_str(include_str!("../deploy/helm/nginx-ingress-hosted.yaml")).unwrap();
+    let values = &controller["controller"];
+    assert_eq!(values["ingressClass"]["name"], "hosted-sandbox");
+    assert_eq!(values["ingressClass"]["create"], true);
+    assert_eq!(values["ingressClass"]["setAsDefaultIngress"], false);
+    assert_eq!(values["service"]["externalTrafficPolicy"], "Local");
+    assert_eq!(values["enableCustomResources"], false);
+    assert_eq!(values["enableSnippets"], false);
+    assert_eq!(values["enableConfigSafety"], true);
 }
 
 #[test]
