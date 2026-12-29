@@ -1392,27 +1392,42 @@ fn hosted_ingress_isolates_admin_with_shared_and_separate_hostnames() {
             return;
         };
         let documents = helm_documents(&rendered);
-        let ingresses: Vec<_> = documents
-            .iter()
-            .filter(|doc| doc["kind"] == "Ingress")
-            .collect();
-        assert_eq!(ingresses.len(), 2);
+        let ingresses = of_kind(&documents, "Ingress");
+        let shared = management_host.is_empty();
+        assert_eq!(ingresses.len(), if shared { 3 } else { 2 });
         for ingress in ingresses {
-            let management = ingress["metadata"]["name"]
-                .as_str()
-                .unwrap()
-                .ends_with("-management-ingress");
+            let name = ingress["metadata"]["name"].as_str().unwrap();
+            let management = name.ends_with("-management-ingress");
+            let master = name.ends_with("status-list-server-ingress");
+            let annotations = &ingress["metadata"]["annotations"];
             let rule = &ingress["spec"]["rules"][0];
             assert_eq!(ingress["spec"]["ingressClassName"], "hosted-sandbox");
             assert_eq!(
                 rule["host"],
-                if management && !management_host.is_empty() {
+                if management && !shared {
                     management_host
                 } else {
                     "sandbox.invalid"
                 }
             );
-            for path in rule["http"]["paths"].as_array().unwrap() {
+            if shared {
+                // One master owns the host and TLS; each path set is a minion.
+                assert_eq!(
+                    annotations["nginx.org/mergeable-ingress-type"],
+                    if master { "master" } else { "minion" }
+                );
+            } else {
+                assert!(
+                    annotations
+                        .get("nginx.org/mergeable-ingress-type")
+                        .is_none()
+                );
+            }
+            let paths = rule["http"]["paths"].as_array();
+            if master && shared {
+                assert!(paths.is_none(), "a master Ingress cannot carry paths");
+            }
+            for path in paths.into_iter().flatten() {
                 assert_eq!(
                     path["backend"]["service"]["port"]["number"],
                     if management { 18001 } else { 8081 }
@@ -1426,23 +1441,51 @@ fn hosted_ingress_isolates_admin_with_shared_and_separate_hostnames() {
                     }
                 );
             }
-            let annotations = &ingress["metadata"]["annotations"];
+            // Minions inherit the master's limits unless they set their own.
+            if master || management {
+                assert_eq!(
+                    annotations["nginx.org/limit-req-rate"],
+                    if management { "10r/s" } else { "100r/s" }
+                );
+                assert_eq!(
+                    annotations["nginx.org/limit-req-burst"],
+                    if management { "50" } else { "500" }
+                );
+                assert_eq!(annotations["nginx.org/limit-req-no-delay"], "true");
+            }
+            if management {
+                assert_eq!(annotations["nginx.org/path-regex"], "case_insensitive");
+                assert_eq!(annotations["nginx.org/client-max-body-size"], "2m");
+            }
+            // Redirects only take effect on the master or a plain Ingress.
+            let redirects = !shared || master;
             assert_eq!(
-                annotations["nginx.ingress.kubernetes.io/limit-rps"],
-                if management { "10" } else { "100" }
+                annotations.get("nginx.org/ssl-redirect").is_some(),
+                redirects && !management,
+                "{name}"
             );
-            assert_eq!(
-                annotations["nginx.ingress.kubernetes.io/force-ssl-redirect"],
-                "true"
-            );
-            assert_eq!(
-                ingress["spec"]["tls"][0]["secretName"],
-                if management && !management_host.is_empty() {
-                    "sandbox-management-tls"
-                } else {
-                    "sandbox-edge-tls"
-                }
-            );
+            assert!(annotations.get("nginx.org/redirect-to-https").is_none());
+            let tls = &ingress["spec"]["tls"];
+            if shared && !master {
+                assert!(tls.is_null(), "{name}: minions must not carry TLS");
+            } else {
+                assert_eq!(
+                    tls[0]["secretName"],
+                    if management {
+                        "sandbox-management-tls"
+                    } else {
+                        "sandbox-edge-tls"
+                    }
+                );
+                assert_eq!(
+                    tls[0]["hosts"],
+                    serde_json::json!([if management {
+                        management_host
+                    } else {
+                        "sandbox.invalid"
+                    }])
+                );
+            }
         }
         let env = rendered_env(&rendered);
         assert!(env.contains(&("APP_SERVER__PROFILE".into(), "hosted".into())));
@@ -1618,6 +1661,40 @@ fn hosted_separate_management_host_requires_explicit_tls_secret() {
 }
 
 #[test]
+fn separate_management_host_requires_own_tls_secret_in_every_profile() {
+    for overlay in ["values-aws.yaml", "values-hosted.yaml"] {
+        let overlay = format!("deploy/helm/chart/{overlay}");
+        let Some(output) = render_helm_failure(&[
+            "-f",
+            &overlay,
+            "--set",
+            "statuslist.env.APP_MANAGEMENT_AUTH__AUDIENCES=https://ci.invalid/api/v1",
+            "--set",
+            "statuslist.env.APP_ADMIN_AUTH__AUDIENCES=https://ci.invalid/admin",
+            "--set",
+            "statuslist.env.APP_RATE_LIMIT__TRUSTED_PROXIES=10.244.0.0/16",
+            "--set",
+            "statuslist.issuerRegistry.volume.configMap.name=ci-issuers",
+            "--set",
+            "statuslist.ingress.externalDnsHostname=statuslist.example.org",
+            "--set",
+            "statuslist.ingress.tls.secretName=statuslist-tls",
+            "--set",
+            "statuslist.ingress.management.enabled=true",
+            "--set",
+            "statuslist.ingress.management.hostname=management.example.org",
+        ]) else {
+            return;
+        };
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("requires statuslist.ingress.management.tls.secretName"),
+            "{overlay}"
+        );
+    }
+}
+
+#[test]
 fn hosted_deployment_requires_admin_audience_and_trusted_controller_addresses() {
     for (missing, expected) in [
         (
@@ -1767,11 +1844,12 @@ fn named<'a>(documents: &'a [serde_json::Value], kind: &str, name: &str) -> &'a 
 
 #[test]
 fn gateway_mode_off_renders_no_gateway_api_resources() {
+    // A shared management host renders a master plus a public and a management minion.
     for (extra, ingresses) in [
         (vec![], 1),
         (
             vec!["--set", "statuslist.ingress.management.enabled=true"],
-            2,
+            3,
         ),
     ] {
         let Some(rendered) = render_helm(&extra) else {
@@ -1820,7 +1898,7 @@ fn ingress_dns_handoff_keeps_routes_without_claiming_the_hostname() {
 
 #[test]
 fn gateway_mode_renders_routes_and_ingresses_independently() {
-    for (management, routes) in [("true", 2), ("false", 1)] {
+    for (management, routes, ingress_count) in [("true", 2, 3), ("false", 1, 1)] {
         for ingress_enabled in ["true", "false"] {
             let Some(documents) = render_gateway(&[
                 "--set",
@@ -1832,7 +1910,11 @@ fn gateway_mode_renders_routes_and_ingresses_independently() {
             };
             assert_eq!(
                 of_kind(&documents, "Ingress").len(),
-                if ingress_enabled == "true" { routes } else { 0 }
+                if ingress_enabled == "true" {
+                    ingress_count
+                } else {
+                    0
+                }
             );
             let route_names: Vec<&str> = of_kind(&documents, "HTTPRoute")
                 .iter()
@@ -1934,6 +2016,16 @@ fn gateway_routes_match_the_ingress_hosts_and_management_path() {
                 "RegularExpression",
             ),
         ] {
+            // On a shared host the master has no paths; the public minion carries `/`.
+            let ingress = if ingress == "status-list-server-ingress"
+                && of_kind(&ingresses, "Ingress")
+                    .iter()
+                    .any(|doc| doc["metadata"]["name"] == "status-list-server-public-ingress")
+            {
+                "status-list-server-public-ingress"
+            } else {
+                ingress
+            };
             let rule = &named(&ingresses, "Ingress", ingress)["spec"]["rules"][0];
             let route = &named(&routes, "HTTPRoute", route)["spec"];
             assert_eq!(
@@ -2238,7 +2330,7 @@ fn enabled_edges_combine_only_their_public_and_management_peers() {
     assert_eq!(overlap["egress"], nginx["egress"]);
     assert_eq!(
         of_kind(&helm_documents(&overlap_render), "Ingress").len(),
-        2
+        3
     );
     assert_eq!(
         of_kind(&helm_documents(&overlap_render), "HTTPRoute").len(),
@@ -2430,9 +2522,8 @@ fn release_policy_admits_the_portal_and_prometheus_to_admin_and_only_the_edge_el
     let nginx = serde_json::json!([{
         "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-nginx"}},
         "podSelector": {"matchLabels": {
-            "app.kubernetes.io/name": "ingress-nginx",
-            "app.kubernetes.io/component": "controller",
-            "app.kubernetes.io/instance": "ingress-nginx"
+            "app.kubernetes.io/name": "nginx-ingress",
+            "app.kubernetes.io/instance": "nginx-ingress"
         }}
     }]);
     for port in [8000, 8001] {

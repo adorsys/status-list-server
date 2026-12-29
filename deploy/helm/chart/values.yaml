@@ -1,5 +1,5 @@
 global:
-  # Sets the default ingress host (statuslist.<domain>) and TLS host (*.<domain>).
+  # Sets the default ingress host (statuslist.<domain>) and exact TLS host.
   domain: ""
 
 # Merged on top of the prometheus.io annotations when those are enabled.
@@ -83,7 +83,7 @@ statuslist:
     path: /
     pathType: Prefix
     annotations:
-      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+      nginx.org/client-max-body-size: "10m"
     tls:
       hosts: []
       # Empty means HTTP only.
@@ -95,7 +95,7 @@ statuslist:
       enabled: false
       # Hostname for management traffic. Empty reuses the public ingress host.
       hostname: ""
-      # A POSIX regex (use-regex): one segment for the list id, end-anchored so nothing longer matches.
+      # A POSIX regex (path-regex case_insensitive): one segment for the list id, end-anchored.
       path: "/api/v1/(status-lists/[^/]+/(statuses|allocations)|credentials)$"
       annotations: {}
       tls:

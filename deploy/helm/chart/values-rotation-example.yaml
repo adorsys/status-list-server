@@ -136,7 +136,7 @@ statuslist:
     # Defaults to statuslist.<global.domain>.
     externalDnsHostname: ""
     tls:
-      # Defaults to *.<global.domain>.
+      # Defaults to the exact rendered ingress hostname.
       hosts: []
       secretName: statuslist-tls
 
