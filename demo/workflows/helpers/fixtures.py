@@ -5,6 +5,9 @@ import hashlib
 import json
 import base64
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
 # Demo keypairs only; real issuers keep keys in a secret store.
 
 
@@ -48,6 +51,25 @@ def get_scott_holdings_issuer():
         }
     }
     return issuer_data
+
+
+def get_unregistered_issuer():
+    """Return a throwaway ES256 issuer that the registry fixture never contains."""
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    return {
+        "label": "unregistered-issuer",
+        "keypair": {
+            "alg": "ES256",
+            "public_key": private_key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            ).decode(),
+            "private_key": private_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode(),
+        },
+    }
 
 
 def get_public_jwk(issuer: dict) -> dict:
@@ -105,5 +127,5 @@ def create_bearer_jwt_token(issuer: dict, lifespan: int = 300) -> str:
         payload,
         issuer['keypair']['private_key'],
         algorithm=issuer["keypair"]["alg"],
-        headers={"typ": "statuslist-management+jwt", "kid": issuer["label"]},
+        headers={"typ": "statuslist-management+jwt", "kid": get_public_jwk(issuer)["kid"]},
     )

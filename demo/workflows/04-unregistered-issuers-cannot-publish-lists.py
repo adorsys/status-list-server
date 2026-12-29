@@ -40,8 +40,8 @@ tc.assertEqual(response.status_code, 201, "Failed to publish token statuses")
 print(f"Issuer A published status list {status_list_id}")
 
 # An unregistered issuer is refused when publishing a list
-scott_holdings = fixtures.get_scott_holdings_issuer()
-bearer_token = fixtures.create_bearer_jwt_token(scott_holdings)
+unregistered_issuer = fixtures.get_unregistered_issuer()
+bearer_token = fixtures.create_bearer_jwt_token(unregistered_issuer)
 status_list_id = str(uuid.uuid4())
 
 status_publish_endpoint = f"{MANAGEMENT_URL}/api/v1/status-lists/{status_list_id}/statuses"
@@ -55,7 +55,7 @@ response = requests.put(
 
 tc.assertEqual(response.status_code, 401, "Unregistered clients should be unable to publish lists")
 tc.assertEqual("invalid_token", response.json().get("error"))
-print(f"Unregistered Issuer B was prevented from publishing status list {status_list_id}")
+print(f"The unregistered issuer was prevented from publishing status list {status_list_id}")
 
 # An unauthenticated client is refused when publishing a list
 print(f"Testing PUT: {status_publish_endpoint}")
